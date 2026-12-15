@@ -517,10 +517,11 @@ function credentialLiteralIdentifier(identifier) {
 function containsCredentialLiteralAssignment(text) {
   const quoted = /\b([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:=|:)\s*(["'`])([^"'`\r\n]{16,})\2/gu;
   for (const match of text.matchAll(quoted)) {
-    // The authorization modules name fixed public token endpoints. Only these
-    // exact identifier/value pairs are protocol metadata, never credentials.
+    // Fixed public endpoints and the MCP SDK's RFC 7009 error enum. Only
+    // these exact identifier/value pairs are protocol metadata.
     if (match[1] === 'GOOGLE_TOKEN_ENDPOINT' && match[3] === 'https://oauth2.googleapis.com/token') continue;
     if (match[1] === 'META_ADS_TOKEN_ENDPOINT' && match[3] === 'https://graph.facebook.com/v26.0/oauth/access_token') continue;
+    if (match[1] === 'UnsupportedTokenType' && match[3] === 'unsupported_token_type') continue;
     if (credentialLiteralIdentifier(match[1])) return true;
   }
   const environment = /(?:^|[\r\n])([A-Z][A-Z0-9_]*)\s*=\s*([^\s#]{16,})(?:\s|$)/gu;
