@@ -242,15 +242,22 @@ describe('offline reviewed canary artifact generator', () => {
           toolchain: {
             schemaVersion: 1,
             packageLock: { path: 'package-lock.json' },
+            runtimeDependencies: {
+              valibot: {
+                name: 'valibot', version: '1.6.0',
+                packageFile: { path: 'node_modules/valibot/package.json' },
+                runtimeFile: { path: 'node_modules/valibot/dist/index.mjs' },
+              },
+            },
             bundler: {
-              name: 'esbuild', version: '0.28.1',
+              name: 'esbuild', version: '0.28.2',
               packageFile: { path: 'node_modules/esbuild/package.json' },
               runtimeFile: { path: 'node_modules/esbuild/lib/main.js' },
               launcherFile: { path: 'node_modules/esbuild/bin/esbuild' },
               nativeBinaryFile: { path: `node_modules/@esbuild/${process.platform}-${process.arch}/bin/esbuild` },
             },
             wrangler: {
-              name: 'wrangler', version: '4.127.0',
+              name: 'wrangler', version: '4.172.1',
               packageFile: { path: 'node_modules/wrangler/package.json' },
               cliFile: { path: 'node_modules/wrangler/bin/wrangler.js' },
               runtimeFile: { path: 'node_modules/wrangler/wrangler-dist/cli.js' },

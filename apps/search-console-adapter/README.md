@@ -10,8 +10,8 @@ It exists to verify the self-hosted adapter architecture without making
 Ankka a credential holder or a general API proxy.
 
 The package is an intentional compatibility island. `@cloudflare/codemode`
-0.5.1 currently returns an MCP SDK v1 server, so this workspace pins
-`@modelcontextprotocol/sdk` 1.30.0 and serves it with
+0.5.7 currently returns an MCP SDK v1 server, so this workspace pins
+`@modelcontextprotocol/sdk` 1.32.2 and serves it with
 `createLegacyMcpHandler()`. The rest of the gateway is not moved onto the
 legacy handler. Moving this adapter to MCP SDK v2 waits for a compatible
 Cloudflare helper or a separately reviewed reimplementation.
