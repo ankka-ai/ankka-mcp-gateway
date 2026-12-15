@@ -76,6 +76,15 @@ describe('customer setup approval recovery', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps a partial installation on the original plan for a fresh approval', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ ...reviewed, recovering: true }));
+    const page = await openPage(fetch);
+    await vi.waitFor(() => expect(page.node('approve').textContent).toBe('Start a fresh approval'));
+    expect(page.node('edit').hidden).toBe(true);
+    expect(page.node('message').textContent).toContain('resume setup');
+    expect(page.navigate).not.toHaveBeenCalled();
+  });
+
   it('keeps ordinary review editable before its first approval', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(reviewed));
     const page = await openPage(fetch);

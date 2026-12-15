@@ -14,6 +14,7 @@ import { CLOUDFLARE_API_ORIGIN } from './constants';
 import {
   exactCustomerBootstrapModule,
   exactCustomerBootstrapVersionBindings,
+  validBootstrapRetirementBindings,
 } from './customer-bootstrap-worker-readback';
 import type { CustomerBootstrapPlainBindings } from './customer-bootstrap-worker-deployment';
 import { DeployError } from './errors';
@@ -114,7 +115,8 @@ export interface HostedStage1CleanupResult {
   readonly workerId: string;
   readonly workerName: string;
   readonly namespaceId: string;
-  readonly retirementVersionId: string;
+  /** No version is invented when a previous attempt already removed the root. */
+  readonly retirementVersionId: string | null;
   readonly grantRevocation: 'confirmed';
   readonly verifiedAbsentAt: number;
 }
@@ -336,8 +338,12 @@ async function retirementVersionActive(call: ProviderCall, root: ExactBootstrapR
   if (response.status === 404) return false;
   const version = v.safeParse(versionSchema, response.value);
   const module = version.success ? version.output.modules[0] : undefined;
-  if (!version.success || version.output.id !== versionId || module === undefined ||
-      module.content_type !== 'application/javascript+module') return false;
+  if (!version.success || version.output.id !== versionId || version.output.modules.length !== 1 ||
+      module?.name !== 'index.js' || module.content_type !== 'application/javascript+module' ||
+      (version.output.compatibility_flags ?? []).length !== 0 ||
+      !validBootstrapRetirementBindings(version.output.bindings)) {
+    return false;
+  }
   let raw: string;
   try {
     raw = atob(module.content_base64);
@@ -548,6 +554,7 @@ export async function removeExactBootstrapRoot(input: {
   const present = await readExactWorker(call, root);
   if (!present) {
     if (await namespacePresent(call, root)) fail('identity_mismatch', 'worker_read');
+    await proveWorkerAbsent(call, root, wait);
     const verifiedAbsentAt = input.now();
     if (!Number.isSafeInteger(verifiedAbsentAt) || verifiedAbsentAt < 0) fail('invalid', 'result');
     return Object.freeze({ retirementVersionId: null, verifiedAbsentAt });
@@ -591,7 +598,6 @@ export async function executeHostedStage1Cleanup(input: HostedStage1CleanupInput
   const root = cleanupRoot(input.session);
   const wait = input.wait ?? defaultWait;
   let captured: HostedStage1CleanupError | null = null;
-  let retirementVersionId = '';
   let result;
   try {
     result = await executeHostedBootstrapGrant({
@@ -605,7 +611,7 @@ export async function executeHostedStage1Cleanup(input: HostedStage1CleanupInput
         try {
           if (accountId !== root.provision.accountId) fail('account_mismatch', 'account_reassert');
           const release = parseVerifiedReleaseBundle(input.bundle);
-          const removed = await removeExactBootstrapRoot({
+          return await removeExactBootstrapRoot({
             accessToken,
             transport: input.transport,
             now: input.now,
@@ -630,9 +636,6 @@ export async function executeHostedStage1Cleanup(input: HostedStage1CleanupInput
               retirementModule: await retirementModule(input.bundle),
             }),
           });
-          if (removed.retirementVersionId === null) fail('identity_mismatch', 'worker_read');
-          retirementVersionId = removed.retirementVersionId;
-          return Object.freeze({ retirementVersionId });
         } catch (error) {
           captured = error instanceof HostedStage1CleanupError ? error : new HostedStage1CleanupError('provider_unknown', 'cleanup');
           throw error;
@@ -644,18 +647,14 @@ export async function executeHostedStage1Cleanup(input: HostedStage1CleanupInput
     if (error instanceof DeployError) throw error;
     fail('provider_unknown', 'grant');
   }
-  const verifiedAbsentAt = input.now();
-  if (!Number.isSafeInteger(verifiedAbsentAt) || verifiedAbsentAt < 0 || !VERSION_ID.test(retirementVersionId)) {
-    fail('invalid', 'result');
-  }
   return Object.freeze({
     schemaVersion: 1,
     accountId: result.accountId,
     workerId: root.provision.deployment.workerId,
     workerName: root.provision.deployment.workerName,
     namespaceId: root.provision.deployment.namespaceId,
-    retirementVersionId,
+    retirementVersionId: result.deployment.retirementVersionId,
     grantRevocation: result.grantRevocation,
-    verifiedAbsentAt,
+    verifiedAbsentAt: result.deployment.verifiedAbsentAt,
   });
 }

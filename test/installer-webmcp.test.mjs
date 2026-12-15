@@ -94,8 +94,8 @@ async function browser(t, options = {}) {
   };
   if (!options.unsupported) Object.defineProperty(document, 'modelContext', { configurable: true, value: modelContext });
   const window = Object.assign(new EventTarget(), {
-    location: { pathname: options.pathname ?? '/', hash: '', origin: 'https://installer.example', assign: (url) => navigations.push(url), replace: (url) => navigations.push(url) },
-    history: { replaceState() {}, pushState() {} },
+    location: { pathname: options.pathname ?? '/', hash: options.hash ?? '', origin: 'https://installer.example', assign: (url) => navigations.push(url), replace: (url) => navigations.push(url) },
+    history: { replaceState(_state, _title, path) { window.location.hash = new URL(path, window.location.origin).hash; }, pushState() {} },
     scrollTo() {}, matchMedia: () => ({ matches: true }),
     setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
     clearTimeout: (id) => timers.delete(id),
@@ -297,6 +297,71 @@ test('begin_cleanup is offered only when the install must be removed and returns
   assert.equal(started.authorizationUrl, AUTHORIZATION_URL);
   assert.equal(b.document.getElementById('cleanup-link').getAttribute('href'), AUTHORIZATION_URL);
   assert.deepEqual(b.navigations, []);
+});
+
+test('a recovery link waits for the prior attempt and sends its proof only on an explicit cleanup request', async (t) => {
+  const proof = `${NOW + 30_000}.${'A'.repeat(86)}`;
+  const b = await browser(t, {
+    pathname: '/result', hash: `#cleanup=${proof}`,
+    session: sessionFixture({ phase: 'handed_off', provision: PROVISION }),
+    request(url, _init, retained) {
+      if (url === '/api/cleanup') {
+        retained.response.session.phase = 'cleanup_required';
+        retained.response.session.cleanup = { reason: 'bootstrap_failed', requiredAt: NOW + 30_000, completedAt: null };
+      }
+    },
+  });
+  const button = b.document.getElementById('begin-cleanup');
+  assert.equal(b.window.location.hash, '');
+  assert.ok(b.document.getElementById('result-summary').textContent.includes(PROVISION.workerName));
+  assert.equal(button.hidden, true);
+  assert.equal(b.document.getElementById('describe-again').hidden, true);
+  assert.equal(JSON.stringify(await b.invoke('get_installer_status', {})).includes(proof), false);
+  assert.equal(b.document.body.textContent.includes(proof), false);
+  b.advance(30_000);
+  await b.runTimers();
+  assert.equal(button.hidden, false);
+  assert.ok(b.requests.every(({ url, method }) => url === '/api/session' && method === 'GET'));
+  button.click();
+  await flush();
+  const request = b.requests.at(-1);
+  assert.equal(request.url, '/api/cleanup');
+  assert.equal(request.method, 'POST');
+  assert.equal(request.headers['x-csrf-token'], 'synthetic-csrf');
+  assert.deepEqual(JSON.parse(request.body), { recovery: proof });
+  assert.deepEqual(b.navigations, [AUTHORIZATION_URL]);
+  assert.match(b.document.getElementById('result-intro').textContent, /Setup stopped/u);
+});
+
+test('the cleanup callback confirms removal before offering another installation', async (t) => {
+  const b = await browser(t, { pathname: '/result', session: sessionFixture({
+    selection: SELECTION, cleanup: { reason: 'bootstrap_failed', requiredAt: NOW - 1000, completedAt: NOW },
+  }) });
+  assert.match(b.document.getElementById('result-title').textContent, /was removed/u);
+  assert.match(b.document.getElementById('result-detail').textContent, /safe to start/u);
+  assert.equal(b.document.getElementById('begin-cleanup').hidden, true);
+  assert.equal(b.document.getElementById('describe-again').hidden, false);
+  assert.deepEqual(b.requests.map(({ url }) => url), ['/api/session']);
+});
+
+test('unusable recovery links never start a deployment or release a pending handoff', async (t) => {
+  const valid = `#cleanup=0.${'A'.repeat(86)}`;
+  for (const [phase, hash] of [['draft', valid], ['provisioned', valid], ['handed_off', '#cleanup=bad'], ['handed_off', valid + '&extra=1']]) {
+    const b = await browser(t, { pathname: '/result', hash, session: sessionFixture({ phase, provision: PROVISION }) });
+    assert.equal(b.window.location.hash, '');
+    assert.equal(b.document.getElementById('result-actions').hidden, true);
+    assert.match(b.document.getElementById('result-title').textContent, /could not be verified/u);
+    assert.equal(b.timers.size, 0);
+    assert.deepEqual(b.requests.map(({ url }) => url), ['/api/session']);
+  }
+  const refused = await browser(t, {
+    pathname: '/result', hash: valid, session: sessionFixture({ phase: 'handed_off', provision: PROVISION }),
+    request: (url) => url === '/api/cleanup' ? Response.json({ code: 'session_conflict' }, { status: 409 }) : undefined,
+  });
+  refused.document.getElementById('begin-cleanup').click();
+  await flush();
+  assert.match(refused.document.getElementById('live-notice').textContent, /could not verify this removal link/u);
+  assert.deepEqual(refused.navigations, []);
 });
 
 test('failed and handed-off sessions render a fresh-approval path and never expose the handoff', async (t) => {

@@ -12,6 +12,7 @@ import {
 } from './cloudflare-operation-authority';
 import {
   authenticatedSession,
+  bootstrapRemovalStarted,
   consumeCustomerBootstrapCapability,
   initialCustomerBootstrapState,
   parseCustomerBootstrapState,
@@ -236,7 +237,7 @@ function clearSessionCookie(): string {
   return `${SESSION_COOKIE}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; HttpOnly; SameSite=Lax`;
 }
 
-function readSessionCookie(request: Request): string | null {
+export function readSessionCookie(request: Request): string | null {
   const raw = request.headers.get('cookie');
   if (raw === null || raw.length > 8192) return null;
   const values = raw.split(';').map((entry) => entry.trim()).filter((entry) =>
@@ -440,7 +441,8 @@ export function createCustomerBootstrapRouter(
           const outcome = await dependencies.finishBootstrapCleanup();
           const stored = await dependencies.state.read();
           const parsed = stored === undefined || stored === null ? null : parseCustomerBootstrapState(stored);
-          const cleanup = outcome === 'idle' ? parsed?.cleanup?.phase ?? null : outcome;
+          const cleanup = outcome === 'idle' || parsed?.cleanup?.phase === 'approval_required'
+            ? parsed?.cleanup?.phase ?? null : outcome;
           return json({
             schemaVersion: 1,
             status: parsed?.status ?? current.status,
@@ -472,6 +474,7 @@ export function createCustomerBootstrapRouter(
             )
             : notFound();
         }
+        if (bootstrapRemovalStarted(current)) return json({ error: 'cleanup_required' }, 409);
 
         if (request.method === 'POST' && url.pathname === CUSTOMER_INSTALL_CONTINUE_PATH) {
           if (!sameOriginMutation(request)) return json({ schemaVersion: 1, error: 'forbidden' }, 403);
@@ -532,6 +535,10 @@ export function createCustomerBootstrapRouter(
             return json({ ...await withManagementStep(await dependencies.readSetup()), approvalExpired: true });
           }
           if (current.oauth !== null || current.status !== 'INCOMPLETE') return json({ error: 'setup_locked' }, 409);
+          if (current.cleanup?.phase === 'recovery_required') {
+            if (request.method !== 'GET' || dependencies.readSetup === undefined) return json({ error: 'setup_locked' }, 409);
+            return json({ ...await withManagementStep(await dependencies.readSetup()), recovering: true });
+          }
           if (request.method === 'GET' && dependencies.readSetup !== undefined) {
             return json(await withManagementStep(await dependencies.readSetup()));
           }

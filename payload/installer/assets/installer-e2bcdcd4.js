@@ -7,6 +7,16 @@ const HANDOFF_POLL_MAX_MS = 15000;
 const BROWSER_READINESS_TIMEOUT_MS = 5000;
 const BROWSER_READINESS_MAX_BYTES = 8192;
 
+// Keep the proof in this page only. The installer checks the signature against
+// the session's original shell before it can prepare any Cloudflare approval.
+function readCleanupRecovery() {
+  const { pathname, hash } = window.location;
+  if (pathname !== '/result' || !hash.startsWith('#cleanup')) return null;
+  window.history.replaceState(null, '', pathname);
+  const match = /^#cleanup=((0|[1-9][0-9]{0,15})\.[A-Za-z0-9_-]{86})$/u.exec(hash);
+  return { proof: match?.[1], availableAt: Number(match?.[2]) };
+}
+
 const state = {
   session: null,
   csrf: null,
@@ -17,6 +27,8 @@ const state = {
   authorizationUrl: null,
   authorizationExpiresAt: null,
   authorizationKind: null,
+  recovery: readCleanupRecovery(),
+  recoveryTimer: null,
   handoffUrl: null,
   handoffTimer: null,
   handoffController: null,
@@ -154,6 +166,9 @@ async function api(path, { method = 'GET', body, signal } = {}) {
 
 function apiErrorMessage(error, fallback) {
   if (!(error instanceof ApiError)) return fallback;
+  if (state.recovery && [400, 401, 403, 409, 410].includes(error.status)) {
+    return 'The installer could not verify this removal link for this session. Open the link from the original setup page in the same browser. Check that removal finished before starting another installation.';
+  }
   if (error.reason && Object.hasOwn(SELECTION_ERROR_MESSAGES, error.reason)) {
     return SELECTION_ERROR_MESSAGES[error.reason];
   }
@@ -275,17 +290,26 @@ function provisionSummary() {
 
 async function loadSession() {
   await api('/api/session');
+  // A previous request may have reached the installer before the tab closed.
+  // Resume the recorded cleanup in that case, never resubmit its proof.
+  if (phase() === 'cleanup_required') state.recovery = null;
   state.handoffFailed = false;
 }
 
 async function beginAuthorization(kind) {
   const path = kind === 'cleanup' ? '/api/cleanup' : '/api/bootstrap';
-  const result = await api(path, { method: 'POST', body: {} });
+  const body = {};
+  if (kind === 'cleanup' && state.recovery) {
+    if (!recoveryMatchesSession() || state.recovery.availableAt > Date.now() + state.clockOffset) throw new Error('action_unavailable');
+    body.recovery = state.recovery.proof;
+  }
+  const result = await api(path, { method: 'POST', body });
   const url = validAuthorizationUrl(result.authorizationUrl);
   if (!url) throw new ApiError(502, { code: 'internal_error' });
   state.authorizationUrl = url;
   state.authorizationExpiresAt = Number.isSafeInteger(result.expiresAt) ? result.expiresAt : null;
   state.authorizationKind = kind;
+  if (kind === 'cleanup') state.recovery = null;
   return { authorizationUrl: url, expiresAt: state.authorizationExpiresAt };
 }
 
@@ -460,6 +484,12 @@ function renderDeploy() {
     : 'Approve Workers editing and domain reading for one account. Access is revoked after deployment.';
 }
 
+function recoveryMatchesSession() {
+  const now = Date.now() + state.clockOffset;
+  return phase() === 'handed_off' && state.recovery?.proof && session().expiresAt > now &&
+    state.recovery.availableAt < session().expiresAt;
+}
+
 function renderResult() {
   const current = phase();
   const provision = provisionSummary();
@@ -483,6 +513,36 @@ function renderResult() {
     ['Gateway shell', provision?.workerName],
     ['Management page', basics?.managementHostname],
   ]);
+  if (state.recovery) {
+    byId('result-actions').hidden = true;
+    if (!recoveryMatchesSession()) {
+      byId('result-summary').hidden = true;
+      title.textContent = 'Removal could not be verified';
+      intro.textContent = 'Open the removal link from the original setup page in the browser you used to install the gateway.';
+      detail.textContent = 'If that session has expired, check the installation in Cloudflare before starting another one.';
+      return;
+    }
+    const wait = state.recovery.availableAt - (Date.now() + state.clockOffset);
+    title.textContent = 'Check the unfinished installation';
+    intro.textContent = 'The installer will verify the setup record before asking you to approve removal of the unfinished gateway in Cloudflare.';
+    if (wait > 0) {
+      detail.textContent = `The previous attempt may still be running. Keep this page open until ${formatWhen(state.recovery.availableAt)} to continue.`;
+      state.recoveryTimer = window.setTimeout(render, wait);
+    } else {
+      detail.textContent = 'If the gateway has already been removed, the installer will check that its resources are gone.';
+      beginCleanup.hidden = false;
+      byId('result-actions').hidden = false;
+    }
+    return;
+  }
+  if (current === 'draft' && Number.isSafeInteger(cleanup?.completedAt)) {
+    title.textContent = 'The unfinished gateway was removed';
+    intro.textContent = 'The installer confirmed that the gateway shell and its storage are gone. The temporary Cloudflare permission was revoked.';
+    detail.textContent = 'It is safe to start a new installation.';
+    describe.hidden = false;
+    byId('result-actions').hidden = false;
+    return;
+  }
   switch (current) {
     case 'provisioned': {
       title.textContent = 'Ankka Gateway installed';
@@ -525,6 +585,8 @@ function renderResult() {
       title.textContent = 'Remove the incomplete install first';
       intro.textContent = cleanup?.reason === 'handoff_rejected'
         ? 'Your Gateway shell did not answer with the identity Ankka recorded, so it must be removed before a new attempt.'
+        : cleanup?.reason === 'bootstrap_failed'
+        ? 'Setup stopped before the gateway was ready. Approve removal of the unfinished gateway in Cloudflare.'
         : 'The one-time handoff to your Gateway was lost before setup finished, so the incomplete Gateway shell must be removed before a new attempt.';
       detail.textContent = 'Cloudflare will ask once more for the single temporary permission. Ankka removes exactly the shell it recorded, verifies it is gone, and revokes the permission. Nothing else in your account is touched.';
       if (state.authorizationUrl && state.authorizationKind === 'cleanup') {
@@ -556,6 +618,7 @@ function renderResult() {
 }
 
 function render() {
+  window.clearTimeout(state.recoveryTimer);
   const current = state.route === '/gateway' ? '/' : state.route;
   for (const panel of document.querySelectorAll('[data-route]')) {
     panel.hidden = panel.dataset.route !== current;
@@ -564,12 +627,14 @@ function render() {
   if (current === '/review') renderReview();
   if (current === '/deploy') renderDeploy();
   if (current === '/result') renderResult();
-  if (current === '/result' && phase() === 'provisioned' && state.handoffUrl === null && !state.handoffFailed) void pollHandoff();
+  if (current === '/result' && !state.recovery && phase() === 'provisioned' && state.handoffUrl === null && !state.handoffFailed) void pollHandoff();
   else if (current !== '/result') stopHandoffPolling();
 }
 
 function initialRoute() {
+  if (state.recovery) return '/result';
   const current = phase();
+  if (current === 'draft' && state.route === '/result' && Number.isSafeInteger(session()?.cleanup?.completedAt)) return '/result';
   if (current === 'provisioned' || current === 'handed_off' || current === 'failed' || current === 'cleanup_required') {
     return '/result';
   }
@@ -812,6 +877,7 @@ async function registerAgentTools() {
 
 window.addEventListener('pagehide', () => {
   state.agentPageActive = false;
+  window.clearTimeout(state.recoveryTimer);
   stopHandoffPolling();
   unregisterAgentTools();
 });

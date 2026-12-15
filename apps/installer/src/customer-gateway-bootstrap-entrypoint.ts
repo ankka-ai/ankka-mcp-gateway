@@ -12,7 +12,8 @@ import {
   CustomerBootstrapDurableStatePort,
   initializeCustomerBootstrapSql,
 } from './customer-bootstrap-durable-state';
-import { createCustomerBootstrapRouter } from './customer-bootstrap-router';
+import { createCustomerBootstrapRouter, readSessionCookie } from './customer-bootstrap-router';
+import { authenticatedSession, bootstrapRemovalStarted, type CustomerBootstrapState } from './customer-bootstrap-state';
 import {
   acceptCustomerGatewayOwnershipHandoff,
   initializeCustomerGatewayOwnershipState,
@@ -48,7 +49,7 @@ import { customerInstallProgressPage } from './customer-install-progress-page';
 import { classifyCustomerBootstrapFailure } from './customer-bootstrap-failure-cleanup';
 import { recordCustomerStage2Cleanup } from './customer-stage2-journal';
 import { HostedStage1CleanupError, removeExactBootstrapRoot } from './hosted-stage1-cleanup';
-import { verifyCloudflareGatewayOwnershipCertificate } from './cloudflare-gateway-ownership-proof';
+import { signBootstrapCleanup, verifyCloudflareGatewayOwnershipCertificate } from './cloudflare-gateway-ownership-proof';
 import type { CustomerBootstrapPlainBindings } from './customer-bootstrap-worker-deployment';
 import {
   CUSTOMER_INSTALL_MANAGEMENT_STEP_PATH,
@@ -393,6 +394,44 @@ export class AdminState extends RuntimeAdminState {
     return decision;
   }
 
+  /**
+   * Only a locked bootstrap-only attempt can be recovered in the installer.
+   * The page keeps the proof before the namespace retires, in case the final
+   * response never arrives. A live attempt retains its whole cleanup window.
+   */
+  private async cleanupRecovery(request: Request, state: CustomerBootstrapState): Promise<string | undefined> {
+    const secret = readSessionCookie(request);
+    if (secret === null || (state.cleanup?.phase !== 'removing' &&
+        state.cleanup?.phase !== 'approval_required')) return undefined;
+    await authenticatedSession(state, secret, Date.now());
+    const config = parsedEnv(this.bootstrapEnv);
+    const ownership = await readCustomerGatewayOwnershipState(this.bootstrapState.storage);
+    if (ownership.ownershipCertificate === null || ownership.bootstrapVersionId === null ||
+        state.bootstrapId !== config.ANKKA_BOOTSTRAP_ID || state.installId !== config.ANKKA_INSTALL_ID) return undefined;
+    const { statement } = await verifyCloudflareGatewayOwnershipCertificate({
+      certificate: ownership.ownershipCertificate,
+      pinnedIssuerPublicKey: config.CLOUDFLARE_OWNERSHIP_ISSUER_PUBLIC_KEY,
+      expectedKeyId: config.CLOUDFLARE_OWNERSHIP_ISSUER_KEY_ID,
+      expectedPublicClientId: config.CLOUDFLARE_CUSTOMER_OAUTH_CLIENT_ID,
+    });
+    if (statement.accountId !== config.CLOUDFLARE_ACCOUNT_ID || statement.installId !== state.installId ||
+        statement.bootstrapCallback !== config.ANKKA_BOOTSTRAP_CALLBACK ||
+        statement.worker.name !== config.ANKKA_WORKER_NAME || statement.ownershipKey.publicKey !== ownership.publicKey) {
+      return undefined;
+    }
+    const root = {
+      bootstrapId: state.bootstrapId, installId: state.installId,
+      workerId: statement.worker.providerId, namespaceId: statement.adminStateNamespaceId,
+      versionId: ownership.bootstrapVersionId,
+    };
+    const journal = await new CustomerStage2DurableStatePort(this.bootstrapState.storage).read();
+    if (classifyCustomerBootstrapFailure({ journal, ...root }) !== 'bootstrap_only') return undefined;
+    const privateKey = await openCustomerGatewayOwnershipPrivateKey({
+      storage: this.bootstrapState.storage, wrappingKey: config.ANKKA_GATEWAY_OWNERSHIP_WRAP_KEY,
+    });
+    return signBootstrapCleanup(root, this.convergence.cleanupDeadline ?? 0, privateKey);
+  }
+
   /** Uses the install grant only. The management token is not read. */
   private async removeOwnedBootstrap(input: {
     readonly grant: { withAccessToken<Value>(operation: (accessToken: string) => Promise<Value>): Promise<Value> };
@@ -459,7 +498,10 @@ export class AdminState extends RuntimeAdminState {
     try {
       await input.grant.withAccessToken((accessToken) => removeExactBootstrapRoot({
         accessToken,
-        transport: (target, init) => fetch(target, init),
+        transport: (target, init) => {
+          if (Date.now() >= (this.convergence.cleanupDeadline ?? 0)) throw new Error('cleanup_expired');
+          return fetch(target, init);
+        },
         now: Date.now,
         root: {
           plan,
@@ -483,7 +525,7 @@ export class AdminState extends RuntimeAdminState {
       // A provider blip or an unproven absence can be read back on the next
       // call. A mismatch or a shared binding is not something to keep retrying.
       if (error instanceof HostedStage1CleanupError &&
-          (error.code === 'provider_unknown' || error.code === 'provider_rejected' || error.code === 'absence_not_proven')) {
+          (error.code === 'provider_unknown' || error.code === 'absence_not_proven')) {
         throw error;
       }
       return 'recovery_required';
@@ -508,6 +550,14 @@ export class AdminState extends RuntimeAdminState {
       now: Date.now,
     });
     if (installation !== null) return installation;
+    if (request.method === 'GET' && url.pathname === CUSTOMER_INSTALL_ROOT_PATH) {
+      const state = await new CustomerBootstrapDurableStatePort(this.bootstrapState.storage).read();
+      return state != null && bootstrapRemovalStarted(state)
+        ? customerInstallProgressPage(config.ANKKA_MANAGEMENT_HOSTNAME, {
+          status: 'CONVERGING', failureCode: null, failureReason: null,
+        }, [])
+        : customerSetupPage();
+    }
     const managementStep = createCustomerManagementCredentialStep(this.managementCredential, this.bootstrapState.storage);
     if (request.method === 'GET' && url.pathname === CUSTOMER_INSTALL_STATUS_PATH) {
       const ownership = await readCustomerGatewayOwnershipState(this.bootstrapState.storage);
@@ -535,14 +585,16 @@ export class AdminState extends RuntimeAdminState {
         ? answer
         : { ...answer, managementCredential };
       const cleanup = state?.cleanup ?? null;
+      const recovery = state == null || cleanup === null ? undefined
+        : await this.cleanupRecovery(request, state).catch(() => undefined);
       const body: CustomerInstallStatus = cleanup === null
         ? withCredential
-        : { ...withCredential, cleanup: cleanup.phase };
+        : { ...withCredential, cleanup: cleanup.phase, cleanupRecovery: recovery };
       const headers = secureHeaders('application/json; charset=utf-8');
-      // Only the installer may read this public status from a browser. This
-      // route accepts no credentials and never exposes the setup capability.
-      headers.set('access-control-allow-origin', config.ANKKA_INSTALLER_ORIGIN);
-      headers.set('vary', 'Origin');
+      // The installer reads public readiness without credentials. The signed
+      // fallback is only for the authenticated, same-origin setup page.
+      if (recovery === undefined) headers.set('access-control-allow-origin', config.ANKKA_INSTALLER_ORIGIN);
+      headers.set('vary', 'Origin, Cookie');
       return new Response(JSON.stringify(body), { status: 200, headers });
     }
     if (request.method === 'GET' && url.pathname === '/health' && url.search === '') {
@@ -668,7 +720,10 @@ export default {
       const url = new URL(request.url);
       if (url.origin !== new URL(config.ANKKA_BOOTSTRAP_CALLBACK).origin) return unavailable();
       if (request.method === 'GET' && url.pathname === CUSTOMER_INSTALL_ROOT_PATH &&
-          url.search === '') return customerSetupPage();
+          url.search === '') {
+        if (readSessionCookie(request) === null) return customerSetupPage();
+        return await env.ADMIN_STATE.get(env.ADMIN_STATE.idFromName('v1:management')).fetch(request);
+      }
       if (!(
         request.method === 'GET' && (url.pathname === '/health' ||
           url.pathname === '/__ankka/install/setup' ||

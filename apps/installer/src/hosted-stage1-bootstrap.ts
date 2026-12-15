@@ -83,6 +83,8 @@ const deploymentSchema = v.strictObject({
 });
 const provisionSchema = v.strictObject({
   availableZones: v.optional(setupZonesSchema),
+  // Pinned only on handoff. Older sessions cannot authorize post-handoff cleanup.
+  ownershipPublicKey: v.optional(v.pipe(v.string(), v.regex(TOKEN))),
   schemaVersion: v.literal(1),
   accountId: v.pipe(v.string(), v.regex(ACCOUNT_ID)),
   bootstrapId: v.pipe(v.string(), v.regex(BOOTSTRAP_ID)),
@@ -119,6 +121,7 @@ export interface HostedStage1Secrets {
 export type HostedStage1Provision = v.InferOutput<typeof provisionSchema>;
 
 export interface HostedStage1Handoff {
+  readonly ownershipPublicKey: string;
   /** Contains the one-time capability in the URL fragment and must never be persisted. */
   readonly handoffUrl: string;
   readonly bootstrapOrigin: string;
@@ -572,7 +575,8 @@ export async function completeHostedStage1Handoff(input: {
     if (bytes.byteLength > MAX_HANDOFF_FRAGMENT_BYTES) invalid();
     const url = new URL(CUSTOMER_INSTALL_ROOT_PATH, provision.bootstrapOrigin);
     url.hash = base64UrlEncode(bytes);
-    return Object.freeze({ handoffUrl: url.toString(), bootstrapOrigin: provision.bootstrapOrigin, expiresAt: provision.capabilityExpiresAt });
+    return Object.freeze({ handoffUrl: url.toString(), bootstrapOrigin: provision.bootstrapOrigin,
+      expiresAt: provision.capabilityExpiresAt, ownershipPublicKey: health.ownershipPublicKey });
   }
   let ownershipCertificate: string;
   try {
@@ -609,6 +613,7 @@ export async function completeHostedStage1Handoff(input: {
   handoffUrl.hash = base64UrlEncode(bytes);
   return Object.freeze({
     handoffUrl: handoffUrl.toString(),
+    ownershipPublicKey: health.ownershipPublicKey,
     bootstrapOrigin: provision.bootstrapOrigin,
     expiresAt: provision.capabilityExpiresAt,
   });

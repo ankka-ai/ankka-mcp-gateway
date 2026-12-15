@@ -50,6 +50,15 @@ const REQUIRED_SECRET_BINDINGS = Object.freeze([
   'ANKKA_GATEWAY_OWNERSHIP_WRAP_KEY',
 ] as const);
 
+/** Retirement may inherit some or all of the two bootstrap secrets, each at most once. */
+export function validBootstrapRetirementBindings(values: readonly BoundaryValue[]): boolean {
+  const names = new Set<string>(REQUIRED_SECRET_BINDINGS);
+  return values.every((value) => {
+    const binding = v.safeParse(namedBindingSchema, value);
+    return binding.success && binding.output.type === 'secret_text' && names.delete(binding.output.name);
+  });
+}
+
 const envelopeSchema = v.looseObject({
   success: v.literal(true),
   errors: v.array(boundaryValueSchema),

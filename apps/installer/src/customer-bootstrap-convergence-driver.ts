@@ -75,6 +75,7 @@ interface PendingConvergence {
  */
 export class CustomerBootstrapConvergenceDriver {
   #pending: PendingConvergence | null = null;
+  #cleaning: Promise<'removed' | 'recovery_required' | 'removing' | 'idle'> | null = null;
   #retentionTimer: ReturnType<typeof setTimeout> | null = null;
   /** When this runtime handed the attempt over to the final runtime, if it did. */
   #handedOverAt: number | null = null;
@@ -90,6 +91,10 @@ export class CustomerBootstrapConvergenceDriver {
    */
   get holdsGrant(): boolean {
     return this.#pending !== null;
+  }
+
+  get cleanupDeadline(): number | null {
+    return this.#pending === null ? null : this.#pending.startedAt + CUSTOMER_BOOTSTRAP_CONVERGENCE_DEADLINE_MS;
   }
 
   /** Takes the grant from a successful callback and schedules the first pass. */
@@ -220,7 +225,14 @@ export class CustomerBootstrapConvergenceDriver {
    * The progress page calls this so its response can report the result; the
    * backup alarm calls it when the page does not.
    */
-  async finishOwnedCleanup(): Promise<'removed' | 'recovery_required' | 'removing' | 'idle'> {
+  finishOwnedCleanup(): Promise<'removed' | 'recovery_required' | 'removing' | 'idle'> {
+    // The alarm and the progress page can arrive while the same provider
+    // request is in flight. They must never dispatch two retirement uploads.
+    this.#cleaning ??= this.removeBootstrap().finally(() => { this.#cleaning = null; });
+    return this.#cleaning;
+  }
+
+  private async removeBootstrap(): Promise<'removed' | 'recovery_required' | 'removing' | 'idle'> {
     const current = await this.readConverging();
     if (current === null || current.cleanup?.phase !== 'removing') {
       const stored = await this.ports.state.read();
@@ -239,7 +251,9 @@ export class CustomerBootstrapConvergenceDriver {
     }
     let outcome: 'removed' | 'recovery_required' | 'removing' = 'recovery_required';
     try {
-      outcome = await this.ports.removeOwnedBootstrap({ grant: pending.grant, attemptId });
+      if (this.ports.now() < pending.startedAt + CUSTOMER_BOOTSTRAP_CONVERGENCE_DEADLINE_MS) {
+        outcome = await this.ports.removeOwnedBootstrap({ grant: pending.grant, attemptId });
+      }
     } catch {
       // An interrupted or uncertain deletion stays retryable while this grant
       // is still in memory. The next call reads the provider back first.

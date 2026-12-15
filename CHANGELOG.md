@@ -4,6 +4,11 @@ Notable public product and repository changes are recorded here.
 
 ## Unreleased
 
+- Recover an unfinished gateway after the installation hands off to your
+  Cloudflare account. If automatic removal stops, you can approve a fresh
+  check of the recorded Worker and namespace. If setup may have created other
+  resources, you can resume the same plan without starting another install.
+
 - Fix Meta Ads sign-in, which stopped with "could not start Meta
   authorization". Meta moved its sign-in endpoints from Graph API `v26.0` to
   `v27.0`, and your gateway accepted only `v26.0`. It now accepts any Graph API

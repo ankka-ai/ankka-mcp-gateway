@@ -634,10 +634,27 @@ evidence that a token was stored.
   the bootstrap Worker and AdminState namespace were created removes those two
   resources with the install grant still held for that attempt, then revokes
   it. The progress page stays open and says whether removal finished. A
-  hostname that already belonged to something else is left in place. If the
-  journal shows a later resource may exist, ownership does not match, or the
-  grant is gone, the page asks you to remove that install with a fresh
-  approval instead of deleting by name.
+  hostname that already belonged to something else is left in place.
+- Once the shell commits to this removal, setup writes stay locked. The
+  authenticated setup page can keep a signed recovery proof in memory before
+  the namespace retires. If the result is lost or the grant is gone, choose
+  **Review removal** in the original browser. A link carries only a start
+  time and an Ed25519 signature in its fragment. A proof issued during an
+  active cleanup must wait for that attempt's deadline. After settlement
+  a new proof permits immediate recovery.
+- The installer pins the shell's public key at handoff. Its original session
+  checks the signature against the recorded installation, bootstrap, Worker,
+  namespace and original version IDs. A valid proof opens the existing
+  cleanup approval for `workers-scripts.write`. The installer records the
+  cleanup obligation and requests fresh consent. It checks the account,
+  exact root and foreign bindings again, accepts a previous retirement only
+  with the signed module and expected inherited secrets, and verifies absence
+  by Worker ID, script name, script inventory and namespace inventory. A
+  failed read cannot confirm removal. No management token is used.
+- If a later write might have reached Cloudflare, **Resume this setup** opens
+  the recorded plan for fresh approval. No cleanup proof is issued. If the
+  original browser session or proof is unavailable, verify the retained
+  resources in Cloudflare before starting another install.
 - A stale or duplicate callback fails its atomic revision check before token
   exchange.
 - `READY` is one-way. Bootstrap capability, session, and PKCE attempts are

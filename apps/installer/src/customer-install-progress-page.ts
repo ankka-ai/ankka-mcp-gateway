@@ -72,17 +72,26 @@ export function customerInstallProgressPage(
   let active=true;
   let removing=false;
   let removalRequested=false;
+  let recovery='';
   let timer;
   let controller;
   const stop=()=>{active=false;progress.hidden=true;clearTimeout(timer);if(controller)controller.abort()};
   const reasonText=(failure)=>failure?'Reason: '+failure.code+(failure.reason?' / '+failure.reason:''):'';
-  const installerLink=(label)=>{const link=document.createElement('a');link.href=installer;link.textContent=label;detail.append(link)};
+  const addLink=(label,href)=>{const link=document.createElement('a');link.href=href;link.textContent=label;detail.append(link)};
+  const recoveryLink=()=>{
+    if(recovery){
+      message.textContent+=' Return to the installer in this browser to approve a check and finish removal.';
+      addLink('Review removal',installer+'/result#cleanup='+recovery);
+    }else{
+      message.textContent+=' Ask your Cloudflare administrator to verify the unfinished gateway before starting another install.';
+    }
+  };
   const unconfirmed=()=>{
     stop();
     title.textContent='Removal was not confirmed';
-    message.textContent='This page lost contact before removal could be confirmed. Return to the installer and start again only after it shows this installation is gone.';
+    message.textContent='This page lost contact before removal could be confirmed.';
     detail.textContent='';
-    installerLink('Return to the installer');
+    recoveryLink();
   };
   addEventListener('pagehide',stop);
   const openManagement=()=>{
@@ -101,6 +110,7 @@ export function customerInstallProgressPage(
     credential.textContent=state.status==='CONVERGING'&&Object.hasOwn(notes,String(state.managementCredential))?notes[state.managementCredential]:'';
     if(state.status==='READY'){openManagement();return true}
     const failure=state.failure;
+    if(/^[0-9]{1,16}\\.[A-Za-z0-9_-]{86}$/u.test(state.cleanupRecovery))recovery=state.cleanupRecovery;
     if(state.cleanup==='removing'){
       removing=true;
       title.textContent='Removing the unfinished gateway';
@@ -108,7 +118,7 @@ export function customerInstallProgressPage(
       detail.textContent=reasonText(failure);
       if(!removalRequested){
         removalRequested=true;
-        fetch(${scriptLiteral(CUSTOMER_INSTALL_CLEANUP_PATH)},{method:'POST',headers:{'content-type':'application/json'},body:'{}',credentials:'same-origin',cache:'no-store'}).then(async(response)=>{if(!response.ok)throw new Error();const next=await response.json();if(active)show(next)}).catch(()=>{if(active)unconfirmed()});
+        fetch(${scriptLiteral(CUSTOMER_INSTALL_CLEANUP_PATH)},{method:'POST',headers:{'content-type':'application/json'},body:'{}',credentials:'same-origin',cache:'no-store'}).then(async(response)=>{if(!response.ok)throw new Error();const next=await response.json();if(active&&next.cleanup==='removed')show(next)}).catch(()=>{if(active)unconfirmed()});
       }
       return false;
     }
@@ -117,15 +127,23 @@ export function customerInstallProgressPage(
       title.textContent='The unfinished gateway was removed';
       message.textContent='It is safe to return to the installer and start again.';
       detail.textContent=reasonText(failure);
-      installerLink('Return to the installer');
+      addLink('Return to the installer',installer);
+      return true;
+    }
+    if(state.cleanup==='approval_required'){
+      stop();
+      title.textContent='Removal needs your approval';
+      message.textContent='The unfinished gateway could not confirm removal.';
+      detail.textContent=reasonText(failure);
+      recoveryLink();
       return true;
     }
     if(state.status==='INCOMPLETE'||state.cleanup==='recovery_required'){
       stop();
       title.textContent='Setup did not complete';
-      message.textContent='The Gateway stopped before it was ready. Return to the installer to remove this install before trying again. Do not start another one until that removal finishes.';
+      message.textContent='Review this installation and approve setup again to continue from the saved step. Do not start another installation.';
       detail.textContent=reasonText(failure);
-      installerLink('Remove this install');
+      addLink('Resume this setup',${scriptLiteral(CUSTOMER_INSTALL_ROOT_PATH)});
       return true;
     }
     if(state.status!=='CONVERGING')throw new Error();

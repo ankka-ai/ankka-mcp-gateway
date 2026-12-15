@@ -101,8 +101,10 @@ If the second approval expires before its callback reaches token exchange, the
 same browser can reopen the setup page and choose **Start a fresh approval**
 for the saved configuration. Reading the page does not clear the old attempt
 or make provider calls. The new approval uses fresh PKCE and keeps configuration
-edits locked. Active approvals and attempts that reached exchange or convergence
-cannot reopen this review; they keep their existing recovery boundaries.
+edits locked. While setup is running, approval and review remain locked.
+If a stopped setup may have created resources, **Resume this setup** reopens
+the saved plan for fresh approval. The gateway checks the recorded steps
+before continuing.
 
 This retry requires the original setup session and signed permit to remain
 valid. It does not extend the ten-minute handoff or adoption window. Once that
@@ -111,6 +113,16 @@ unfinished Worker and namespace may remain in the Cloudflare account; inspect
 the retained installation evidence before starting a fresh deployment. This
 flow does not adopt or delete them automatically, and a later deployment has
 a new identity. Full-expiry renewal of a pre-install shell remains unsupported.
+
+If setup stopped before any later write was armed, the gateway tries to
+remove the exact bootstrap Worker and namespace. Keep the progress page
+open. If removal needs another approval, choose **Review removal** in the
+same browser. The installer checks the signed proof against the original
+session before requesting temporary permission to finish or verify removal.
+If the last response was lost, the original attempt may still be running.
+Wait until the time shown. Without a valid proof and matching installer
+session, check the retained resources before starting another deployment.
+See [Recovery and uninstall](CLOUDFLARE_TWO_STAGE_INSTALL.md#recovery-and-uninstall).
 
 While installation or recovery holds its temporary grant, the customer Worker
 keeps one timer bounded by the existing fifteen-minute convergence deadline.

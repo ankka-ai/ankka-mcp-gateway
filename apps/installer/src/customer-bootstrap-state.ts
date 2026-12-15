@@ -35,7 +35,7 @@ const bootstrapOauthAttemptSchema = v.strictObject({
 
 const failureReasonSchema = v.pipe(v.string(), v.regex(/^[a-z][a-z0-9_]{0,159}$/u));
 const cleanupSchema = v.strictObject({
-  phase: v.picklist(['removing', 'removed', 'recovery_required']),
+  phase: v.picklist(['removing', 'removed', 'approval_required', 'recovery_required']),
 });
 
 const customerBootstrapStateSchema = v.strictObject({
@@ -70,6 +70,11 @@ export type CustomerBootstrapCleanupPhase = v.InferOutput<typeof cleanupSchema>[
 export type CustomerBootstrapFailureCode = v.InferOutput<typeof bootstrapFailureCodeSchema>;
 export type CustomerBootstrapOauthAttempt = v.InferOutput<typeof bootstrapOauthAttemptSchema>;
 export type CustomerBootstrapState = v.InferOutput<typeof customerBootstrapStateSchema>;
+
+/** A signed cleanup handoff must never race a later Stage 2 write. */
+export function bootstrapRemovalStarted(current: CustomerBootstrapState): boolean {
+  return current.cleanup != null && current.cleanup.phase !== 'recovery_required';
+}
 
 export interface CustomerBootstrapCapability {
   readonly bootstrapId: string;
@@ -231,7 +236,7 @@ export async function createCustomerBootstrapRecoverySession(input: {
   validNow(input.now);
   const current = parseCustomerBootstrapState(input.current);
   if (!current || current.capabilityUnused) invalid();
-  if (current.status === 'READY') throw new CustomerBootstrapStateError('final');
+  if (current.status === 'READY' || bootstrapRemovalStarted(current)) throw new CustomerBootstrapStateError('final');
   if (current.oauth !== null && current.oauth.expiresAt > input.now) {
     throw new CustomerBootstrapStateError('conflict');
   }
@@ -273,7 +278,7 @@ export async function startCustomerBootstrapOauth(input: {
   validNow(input.now);
   let current = parseCustomerBootstrapState(input.current);
   if (!current) invalid();
-  if (current.status === 'READY') throw new CustomerBootstrapStateError('final');
+  if (current.status === 'READY' || bootstrapRemovalStarted(current)) throw new CustomerBootstrapStateError('final');
   await authenticatedSession(current, input.sessionSecret, input.now);
 
   // A dead invocation cannot strand authority. Once its bounded attempt has
@@ -304,6 +309,7 @@ export async function startCustomerBootstrapOauth(input: {
       phase: 'authorizing',
       expiresAt,
     },
+    cleanup: null,
     failureCode: null,
     failureReason: null,
   });
@@ -444,7 +450,9 @@ export function markCustomerBootstrapIncomplete(input: {
     oauth: null,
     failureCode: input.failureCode,
     failureReason: v.is(failureReasonSchema, input.failureReason) ? input.failureReason : null,
-    cleanup: input.cleanup === undefined || input.cleanup === null ? null : { phase: input.cleanup },
+    cleanup: current.cleanup?.phase === 'removing' && input.cleanup !== 'removed'
+      ? { phase: 'approval_required' }
+      : input.cleanup === undefined || input.cleanup === null ? null : { phase: input.cleanup },
   });
 }
 
@@ -510,6 +518,6 @@ export function publicCustomerBootstrapStatus(state: CustomerBootstrapState): Re
   return Object.freeze({
     schemaVersion: 1,
     status: parsed.status,
-    canRetry: parsed.status === 'INCOMPLETE' && parsed.session !== null,
+    canRetry: parsed.status === 'INCOMPLETE' && parsed.session !== null && !bootstrapRemovalStarted(parsed),
   });
 }

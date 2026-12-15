@@ -780,10 +780,30 @@ describe('management token step of setup', () => {
     return {
       capability, clock, cookie, holder, storage, selection, send, post, paste, readSetup,
       stored: () => stored,
+      failSetup: (phase: 'recovery_required' | 'approval_required') => {
+        if (stored === undefined) throw new Error('setup missing');
+        stored = { ...stored, cleanup: { phase }, failureCode: 'provider_recovery_required' };
+      },
       /** Everything durable or answered so far, as text. */
       observable: () => [...answers, ...persisted, JSON.stringify([...storage.values])].join('\n'),
     };
   }
+
+  it('resumes a partial install with fresh approval on the same plan, but never after removal starts', async () => {
+    const test = await reviewedSetup();
+    await test.post('configuration', JSON.stringify(test.selection));
+    await test.paste({ managementToken: SCANNABLE_VALUE });
+    test.failSetup('recovery_required');
+    expect(await (await test.readSetup()).json()).toMatchObject({ recovering: true });
+    expect((await test.post('configuration', JSON.stringify(test.selection))).status).toBe(409);
+    expect((await test.post('oauth/start', '{}')).status).toBe(200);
+    expect(test.stored()?.cleanup).toBeNull();
+    const locked = await reviewedSetup();
+    locked.failSetup('approval_required');
+    expect((await locked.post('configuration', JSON.stringify(locked.selection))).status).toBe(409);
+    expect((await locked.post('oauth/start', '{}')).status).toBe(409);
+    expect((await locked.paste({ managementToken: SCANNABLE_VALUE })).status).toBe(409);
+  });
 
   it('shows the step with the exact template link once the plan names the management hostname', async () => {
     const test = await reviewedSetup();
