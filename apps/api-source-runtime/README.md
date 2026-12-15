@@ -139,7 +139,7 @@ forwarded to Cloudflare’s control plane by the API executor.
 
 ## Execution and storage
 
-The runtime uses the repository's pinned `@cloudflare/codemode` 0.5.1
+The runtime uses the repository's pinned `@cloudflare/codemode` 0.5.7
 `DynamicWorkerExecutor`, with `globalOutbound: null`, no host bindings or extra
 modules, a 100 ms CPU limit and a 15-second executor/host deadline. Each invocation may
 make at most 12 HTTP requests; the shared HTTP boundary limits individual request

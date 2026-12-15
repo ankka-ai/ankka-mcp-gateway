@@ -22,12 +22,12 @@ export async function createRuntime({ storage = false, diagnostics = false, gate
     unsafeDevRegistryPath: registry,
     workers: [{
       config: {
-        type: 'worker', name: 'ankka-synthetic-bootstrap', compatibilityDate: '2026-08-14',
+        name: 'ankka-synthetic-bootstrap', compatibilityDate: '2026-08-14',
         manifest: {
           mainModule: 'fixture.mjs',
           modules: { 'fixture.mjs': { type: 'esm', contents: bundle.outputFiles[0].text } },
         },
-        env: gateway ? { ADMIN_STATE: { type: 'durable-object', workerName: 'ankka-synthetic-bootstrap', exportName: 'AdminState' }, FAULT_STATE: { type: 'durable-object', workerName: 'ankka-synthetic-bootstrap', exportName: 'FaultState' } } : { STATE: { type: 'durable-object', workerName: 'ankka-synthetic-bootstrap', exportName: 'BootstrapFixture' } },
+        env: gateway ? { ADMIN_STATE: { type: 'durable-object', worker: 'ankka-synthetic-bootstrap', exportName: 'AdminState' }, FAULT_STATE: { type: 'durable-object', worker: 'ankka-synthetic-bootstrap', exportName: 'FaultState' } } : { STATE: { type: 'durable-object', worker: 'ankka-synthetic-bootstrap', exportName: 'BootstrapFixture' } },
         exports: gateway ? { AdminState: { type: 'durable-object', storage: 'sqlite' }, FaultState: { type: 'durable-object', storage: 'sqlite' } } : { BootstrapFixture: { type: 'durable-object', storage: 'sqlite' } },
       },
       dev: {

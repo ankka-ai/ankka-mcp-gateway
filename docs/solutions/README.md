@@ -43,6 +43,7 @@ when there is one.
 
 ## Entries
 
+- [A grouped npm update installs conflicting workspace dependencies](test-failures/grouped-npm-workspace-update.md)
 - [Source actions refused while another lifecycle action runs](runtime-errors/source-actions-refused-during-lifecycle-action.md)
 - [Cloudflare keeps a stale MCP server status after the origin recovers](integration-issues/cloudflare-mcp-server-stale-status-after-origin-recovers.md)
 - [New sources stay hidden from clients that connected earlier](integration-issues/new-source-hidden-from-connected-portal-clients.md)

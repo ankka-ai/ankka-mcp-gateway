@@ -83,10 +83,10 @@ async function assertSourceOauthRestart(endpoint, { extraGrant } = {}) {
   const textBindings = Object.entries(gateway.env).filter(([key]) => key !== 'ADMIN_STATE');
   function boot() {
     return new Miniflare({ host: '127.0.0.1', port: 0, cf: false, unsafeDevRegistryPath: join(directory, 'registry'), resourcePersistencePath: join(directory, 'storage'),
-      workers: [{ config: { type: 'worker', name: 'source-oauth-runtime', compatibilityDate: '2026-08-08',
+      workers: [{ config: { name: 'source-oauth-runtime', compatibilityDate: '2026-08-08',
         manifest: { mainModule: 'worker.mjs', modules: { 'worker.mjs': { type: 'esm', contents: moduleCode.outputFiles[0].text } } },
         env: { ...Object.fromEntries(textBindings.map(([key, value]) => [key, { type: 'text', value }])),
-          ADMIN_STATE: { type: 'durable-object', workerName: 'source-oauth-runtime', exportName: 'SourceOauthState' } },
+          ADMIN_STATE: { type: 'durable-object', worker: 'source-oauth-runtime', exportName: 'SourceOauthState' } },
         exports: { SourceOauthState: { type: 'durable-object', storage: 'sqlite' } } },
       dev: { outboundService: { type: 'fetcher', handler: outbound } } }] });
   }
