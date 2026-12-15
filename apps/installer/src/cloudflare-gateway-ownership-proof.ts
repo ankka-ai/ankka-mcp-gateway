@@ -373,6 +373,48 @@ async function verifyEd25519(
   }
 }
 
+/**
+ * The only value passed through the browser is the signed start time and
+ * signature. Both ends reconstruct the root from their own verified records.
+ */
+interface BootstrapCleanupIdentity {
+  readonly bootstrapId: string;
+  readonly installId: string;
+  readonly workerId: string;
+  readonly namespaceId: string;
+  readonly versionId: string;
+}
+
+function cleanupStatement(root: BootstrapCleanupIdentity, availableAt: number): string {
+  return canonicalJson({
+    purpose: 'ankka-bootstrap-only-cleanup-v1', availableAt,
+    bootstrapId: root.bootstrapId, installId: root.installId, workerId: root.workerId,
+    namespaceId: root.namespaceId, versionId: root.versionId,
+  });
+}
+
+export async function signBootstrapCleanup(
+  root: BootstrapCleanupIdentity, availableAt: number, privateKey: CryptoKey,
+): Promise<string> {
+  const bytes = new TextEncoder().encode(cleanupStatement(root, availableAt));
+  return `${availableAt}.${base64UrlEncode(new Uint8Array(await crypto.subtle.sign('Ed25519', privateKey, bytes)))}`;
+}
+
+export async function verifyBootstrapCleanup(
+  root: BootstrapCleanupIdentity, publicKey: string, proof: string, now: number,
+): Promise<boolean> {
+  const match = /^(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{86})$/u.exec(proof);
+  if (!match?.[2]) return false;
+  const availableAt = Number(match[1]);
+  if (!Number.isSafeInteger(availableAt) || availableAt > now) return false;
+  try {
+    await verifyEd25519(publicKey, match[2], cleanupStatement(root, availableAt), 'invalid_signature');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function validReceiptKinds(
   operation: CustomerCloudflareOperation,
   kinds: readonly ReceiptOwnedCloudflareResourceKind[] | null,

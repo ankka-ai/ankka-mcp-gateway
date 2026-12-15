@@ -71,6 +71,9 @@ const capabilitySchema = v.strictObject({
   expiresAt: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
 });
 const emptyBodySchema = v.strictObject({});
+export const cleanupAuthorizationSchema = v.strictObject({
+  recovery: v.optional(v.pipe(v.string(), v.regex(/^[0-9]{1,16}\.[A-Za-z0-9_-]{86}$/u))),
+});
 const bodySchemas = Object.freeze({
   '/initialize': emptyBodySchema,
   '/selection': v.strictObject({ selection: boundaryObjectSchema }),
@@ -90,9 +93,10 @@ const bodySchemas = Object.freeze({
   '/bootstrap/handed-off': v.strictObject({
     bootstrapId: v.pipe(v.string(), v.regex(BOOTSTRAP_ID)),
     secretCommitment: v.pipe(v.string(), v.regex(COMMITMENT)),
+    ownershipPublicKey: v.optional(v.pipe(v.string(), v.regex(TOKEN))),
   }),
   '/cleanup/require': v.strictObject({ reason: v.picklist(HOSTED_STAGE1_CLEANUP_REASONS) }),
-  '/cleanup/authorize': emptyBodySchema,
+  '/cleanup/authorize': cleanupAuthorizationSchema,
   '/cleanup/complete': v.strictObject({ attemptId: attemptIdSchema }),
 });
 type MutationPath = keyof typeof bodySchemas;
@@ -513,8 +517,9 @@ export class TwoStageDeploySession {
         return { session };
       }
       case '/cleanup/authorize': {
+        const input = v.parse(cleanupAuthorizationSchema, body);
         const current = await this.existing();
-        const start = await authorizeHostedStage1Cleanup({ current, now, randomBytes: this.randomBytes });
+        const start = await authorizeHostedStage1Cleanup({ current, now, ...input, randomBytes: this.randomBytes });
         await this.commit(current, start.next, now);
         return { session: start.next, start: withoutNext(start) };
       }
@@ -654,18 +659,17 @@ export class TwoStageDeploySessionClient {
   async markHandedOff(input: {
     readonly bootstrapId: string;
     readonly secretCommitment: string;
+    readonly ownershipPublicKey?: string;
   }): Promise<HostedStage1Session> {
-    return this.sessionOf(await this.call('/bootstrap/handed-off', {
-      bootstrapId: input.bootstrapId, secretCommitment: input.secretCommitment,
-    }));
+    return this.sessionOf(await this.call('/bootstrap/handed-off', input));
   }
 
   async requireCleanup(reason: HostedStage1CleanupReason): Promise<HostedStage1Session> {
     return this.sessionOf(await this.call('/cleanup/require', { reason }));
   }
 
-  async authorizeCleanup(): Promise<HostedStage1AuthorizationStart> {
-    return this.startOf(await this.call('/cleanup/authorize', {}));
+  async authorizeCleanup(input: v.InferOutput<typeof cleanupAuthorizationSchema> = {}): Promise<HostedStage1AuthorizationStart> {
+    return this.startOf(await this.call('/cleanup/authorize', input));
   }
 
   async completeCleanup(attemptId: string): Promise<HostedStage1Session> {

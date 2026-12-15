@@ -48,7 +48,9 @@ export const customerInstallStatusSchema = v.strictObject({
    * Present only after a terminal setup failure. Omitted otherwise, so a
    * readiness check that predates cleanup still reads the same answer.
    */
-  cleanup: v.optional(v.picklist(['removing', 'removed', 'recovery_required'])),
+  cleanup: v.optional(v.picklist(['removing', 'removed', 'approval_required', 'recovery_required'])),
+  /** Only the authenticated setup browser receives the signed cleanup handoff. */
+  cleanupRecovery: v.optional(v.pipe(v.string(), v.regex(/^[0-9]{1,16}\.[A-Za-z0-9_-]{86}$/u))),
 });
 
 export type CustomerInstallStatus = v.InferInput<typeof customerInstallStatusSchema>;

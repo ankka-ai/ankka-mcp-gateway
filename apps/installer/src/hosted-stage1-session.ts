@@ -3,6 +3,7 @@ import * as v from 'valibot';
 import { boundaryObjectSchema, type BoundaryObject } from './boundary';
 import { isBootstrapPlan, parseHostedDeployPlan, verifyHostedDeployPlan, type HostedDeployPlan } from './bootstrap-plan';
 import { canonicalJson } from './canonical-json';
+import { verifyBootstrapCleanup } from './cloudflare-gateway-ownership-proof';
 import { FAILURE_REASON_PATTERN, isFailureReason } from './errors';
 import {
   base64UrlEncode,
@@ -74,6 +75,7 @@ const cleanupReasonSchema = v.picklist([
   'capability_expired',
   'cookie_lost',
   'handoff_rejected',
+  'bootstrap_failed',
 ]);
 const capabilityCommitmentSchema = v.strictObject({
   bootstrapId: v.pipe(v.string(), v.regex(BOOTSTRAP_ID)),
@@ -319,7 +321,10 @@ function phaseInvariantsHold(session: HostedStage1Session): boolean {
         (cleanup === null || cleanup.completedAt !== null);
     case 'cleanup_required':
       return plan !== null && provision !== null && provisionedAttemptId !== null &&
-        handedOffAt === null && cleanup !== null && cleanup.completedAt === null &&
+        cleanup !== null && cleanup.completedAt === null &&
+        (cleanup.reason === 'bootstrap_failed'
+          ? handedOffAt !== null && provision.ownershipPublicKey !== undefined
+          : handedOffAt === null) &&
         (attempt === null || (attempt.kind === 'cleanup' && attempt.capability === null));
     default:
       return false;
@@ -601,6 +606,7 @@ export function markHostedStage1HandedOff(input: {
   readonly current: HostedStage1Session;
   readonly bootstrapId: string;
   readonly secretCommitment: string;
+  readonly ownershipPublicKey?: string | undefined;
   readonly now: number;
 }): HostedStage1Session {
   const current = currentSession(input.current, input.now);
@@ -609,7 +615,11 @@ export function markHostedStage1HandedOff(input: {
       current.provision.bootstrapId !== input.bootstrapId ||
       !constantTimeEqual(current.provision.bootstrapSecretCommitment, input.secretCommitment)) invalid();
   if (current.provision.capabilityExpiresAt <= input.now) throw new HostedStage1SessionError('expired');
-  return advance(current, input.now, { phase: 'handed_off', handedOffAt: input.now });
+  return advance(current, input.now, {
+    phase: 'handed_off', handedOffAt: input.now,
+    provision: input.ownershipPublicKey === undefined ? current.provision
+      : { ...current.provision, ownershipPublicKey: input.ownershipPublicKey },
+  });
 }
 
 /**
@@ -623,7 +633,7 @@ export function markHostedStage1CleanupRequired(input: {
   readonly now: number;
 }): HostedStage1Session {
   const current = currentSession(input.current, input.now);
-  if (!v.is(cleanupReasonSchema, input.reason)) invalid();
+  if (!v.is(cleanupReasonSchema, input.reason) || input.reason === 'bootstrap_failed') invalid();
   if (current.phase !== 'provisioned') wrongPhase();
   return advance(current, input.now, {
     phase: 'cleanup_required',
@@ -635,9 +645,23 @@ export function markHostedStage1CleanupRequired(input: {
 export async function authorizeHostedStage1Cleanup(input: {
   readonly current: HostedStage1Session;
   readonly now: number;
+  readonly recovery?: string | undefined;
   readonly randomBytes?: BootstrapRandomBytes | undefined;
 }): Promise<HostedStage1AuthorizationStart> {
-  const current = currentSession(input.current, input.now);
+  let current = currentSession(input.current, input.now);
+  if (current.phase === 'handed_off') {
+    requireLive(current, input.now);
+    const root = current.provision;
+    if (root?.ownershipPublicKey === undefined || input.recovery === undefined ||
+        !await verifyBootstrapCleanup({
+          installId: root.installId, bootstrapId: root.bootstrapId,
+          workerId: root.deployment.workerId, namespaceId: root.deployment.namespaceId,
+          versionId: root.deployment.versionId,
+        }, root.ownershipPublicKey, input.recovery, input.now)) wrongPhase();
+    // Persist the verified obligation and the new attempt in one revision.
+    current = { ...current, phase: 'cleanup_required',
+      cleanup: { reason: 'bootstrap_failed', requiredAt: input.now, completedAt: null } };
+  }
   if (current.phase !== 'cleanup_required') wrongPhase();
   if (current.attempt !== null && current.attempt.expiresAt > input.now) {
     throw new HostedStage1SessionError('conflict');
@@ -673,6 +697,7 @@ export function completeHostedStage1Cleanup(input: {
     phase: 'draft',
     plan: null,
     provision: null,
+    handedOffAt: null,
     attempt: null,
     provisionedAttemptId: null,
     failure: null,

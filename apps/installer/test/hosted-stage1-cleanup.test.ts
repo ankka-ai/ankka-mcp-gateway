@@ -317,6 +317,7 @@ function transportFor(account: FakeAccount): (input: RequestInfo | URL, init?: R
     }
     if (request.method === 'GET' && rest === '/workers/scripts') {
       account.events.push('scripts-list');
+      if (url.searchParams.get('per_page') === '1') return json(worker === null ? [] : [{ id: worker.name }]);
       return page([
         ...(worker === null ? [] : [{ id: worker.name }]),
         ...account.foreignScripts.map((script) => ({ id: script.name })),
@@ -430,7 +431,7 @@ describe('hosted Stage 1 lost-cookie cleanup', () => {
       verifiedAbsentAt: NOW + 100,
     });
     const events = f.account.events;
-    expect(events.slice(0, 2)).toEqual(['token-exchange', 'worker-read']);
+    expect(events.slice(0, 2)).toEqual(['token-exchange', 'scripts-list']);
     expect(events.at(-1)).toBe('revoke');
     const firstMutation = events.findIndex((event) => MUTATIONS.includes(event));
     expect(events.slice(0, firstMutation)).toEqual(expect.arrayContaining(['worker-read', 'deployments-read', 'version-read', 'namespaces-read']));
@@ -459,7 +460,7 @@ describe('hosted Stage 1 lost-cookie cleanup', () => {
     const cases: readonly { name: string; code: string; mutate: (f: Awaited<ReturnType<typeof fixture>>) => void }[] = [
       { name: 'account', code: 'oauth_exchange_failed', mutate: (f) => { f.account.accountId = 'f'.repeat(32); } },
       { name: 'workerId', code: 'identity_mismatch', mutate: (f) => { if (f.account.worker) f.account.worker.id = 'f'.repeat(32); } },
-      { name: 'workerMissing', code: 'oauth_exchange_failed', mutate: (f) => { f.account.worker = null; } },
+      { name: 'workerMissing', code: 'identity_mismatch', mutate: (f) => { f.account.worker = null; } },
       { name: 'tags', code: 'identity_mismatch', mutate: (f) => { f.account.worker?.tags.push('ankka-stage1-live-canary'); } },
       { name: 'activeVersion', code: 'identity_mismatch', mutate: (f) => { f.account.activeVersionId = RETIREMENT_VERSION_ID; } },
       {
@@ -496,6 +497,20 @@ describe('hosted Stage 1 lost-cookie cleanup', () => {
     const f = await fixture();
     await expect(executeHostedStage1Cleanup({ ...f.input, session: f.provisioned })).rejects.toMatchObject({ code: 'invalid' });
     expect(f.account.events).toEqual([]);
+  });
+
+  it('checks the exact Worker, scripts and namespace after a lost DELETE answer and revokes without another write', async () => {
+    const f = await fixture();
+    f.account.worker = null;
+    f.account.namespaces = f.account.namespaces.filter((item) => item.id !== NAMESPACE_ID);
+    expect(await executeHostedStage1Cleanup(f.input)).toMatchObject({
+      retirementVersionId: null, grantRevocation: 'confirmed',
+    });
+    expect(f.account.events).toEqual([
+      'token-exchange', 'scripts-list', 'worker-read', 'namespaces-read',
+      'worker-read', 'script-read', 'scripts-list', 'namespaces-read', 'revoke',
+    ]);
+    expect(f.account.namespaces.map((item) => item.script)).toEqual(['other-worker']);
   });
 
   it('fails closed when the Worker refuses to disappear, after bounded retries, and still revokes', async () => {
@@ -568,7 +583,8 @@ describe('exact bootstrap root removal', () => {
     f.account.activeVersionId = RETIREMENT_VERSION_ID;
     f.account.versions.set(RETIREMENT_VERSION_ID, {
       id: RETIREMENT_VERSION_ID,
-      bindings: [],
+      bindings: ['ANKKA_BOOTSTRAP_NONCE', 'ANKKA_GATEWAY_OWNERSHIP_WRAP_KEY']
+        .map((name) => ({ type: 'secret_text', name })),
       modules: [{ name: 'index.js', content_type: 'application/javascript+module', content_base64: base64(RETIREMENT_SOURCE) }],
     });
     f.account.namespaces = f.account.namespaces.filter((item) => item.id !== NAMESPACE_ID);
@@ -586,6 +602,22 @@ describe('exact bootstrap root removal', () => {
     expect(f.account.worker).toBeNull();
     expect(f.account.namespaces.map((item) => item.script)).toEqual(['other-worker']);
     expect(f.account.subdomainEnabled).toBe(true);
+  });
+
+  it.each(['UNRELATED', 'ANKKA_BOOTSTRAP_NONCE'])('rejects an unexpected or duplicate retired binding %s', async (name) => {
+    const f = await fixture();
+    f.account.activeVersionId = RETIREMENT_VERSION_ID;
+    f.account.versions.set(RETIREMENT_VERSION_ID, {
+      id: RETIREMENT_VERSION_ID,
+      bindings: [{ name: 'ANKKA_BOOTSTRAP_NONCE', type: 'secret_text' }, { name, type: 'secret_text' }],
+      modules: [{ name: 'index.js', content_type: 'application/javascript+module', content_base64: base64(RETIREMENT_SOURCE) }],
+    });
+    f.account.namespaces = f.account.namespaces.filter((item) => item.id !== NAMESPACE_ID);
+    await expect(executeHostedStage1Cleanup(f.input)).rejects.toMatchObject({
+      code: 'identity_mismatch', stage: 'deployment_read',
+    });
+    expect(f.account.events.filter((event) => MUTATIONS.includes(event))).toEqual([]);
+    expect(f.account.events.at(-1)).toBe('revoke');
   });
 
   it('makes no mutation when the provider read fails, so a later call can read back', async () => {

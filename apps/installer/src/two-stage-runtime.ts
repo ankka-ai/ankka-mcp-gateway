@@ -67,6 +67,7 @@ import {
   type SignedInstallerAssetIndex,
 } from './signed-installer-assets';
 import {
+  cleanupAuthorizationSchema,
   TwoStageDeploySessionClient,
   type TwoStageDeploySessionNamespace,
 } from './two-stage-deploy-session';
@@ -645,7 +646,8 @@ export function createTwoStageDeployRuntime(
   async function postCleanup(request: Request, context: RuntimeContext): Promise<Response> {
     const session = await requireSession(request, context);
     await requireMutation(request, context, session);
-    const start = await session.client.authorizeCleanup();
+    const input = request.body === null ? {} : await readJsonBody(request, cleanupAuthorizationSchema, 512);
+    const start = await session.client.authorizeCleanup(input);
     // The Durable Object starts this window after the request context was made.
     // Validate against the current clock, not the earlier request timestamp.
     const cookieNow = now();
@@ -823,6 +825,7 @@ export function createTwoStageDeployRuntime(
       await handoffStep('mark', () => session.client.markHandedOff({
         bootstrapId: provision.bootstrapId,
         secretCommitment: provision.bootstrapSecretCommitment,
+        ownershipPublicKey: handoff.ownershipPublicKey,
       }));
       return json({
         schemaVersion: 1,

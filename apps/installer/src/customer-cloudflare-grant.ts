@@ -408,7 +408,7 @@ const accountProbeEnvelopeSchema = v.looseObject({
 function accountProbePath(operation: CustomerCloudflareGatewayOperation, workerName: string): string {
   if (operation === 'source-add' || operation === 'bigquery-add' || operation === 'bigquery-remove' || operation === 'uninstall') return '/access/ai-controls/mcp/portals';
   // Root removal must remain resumable after its last Worker deletion succeeded.
-  if (operation === 'gateway-root-finalize') return '/workers/scripts?per_page=1';
+  if (operation === 'gateway-root-finalize' || operation === 'uninstall-finalize') return '/workers/scripts?per_page=1';
   return `/workers/workers/${encodeURIComponent(workerName)}`;
 }
 

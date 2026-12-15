@@ -88,7 +88,7 @@ describe('customer install final navigation', () => {
     expect(page.navigate).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(page.nodes.get('#title')?.textContent).toBe('Setup did not complete');
-    expect(page.nodes.get('#message')?.textContent).toContain('remove this install before trying again');
+    expect(page.nodes.get('#message')?.textContent).toContain('continue from the saved step');
     expect(page.nodes.get('#detail')?.textContent).toBe('Reason: convergence_failed');
     expect(page.nodes.get('#progress')?.hidden).toBe(true);
   });
@@ -133,19 +133,37 @@ describe('customer install final navigation', () => {
     await vi.advanceTimersByTimeAsync(3_000);
     expect(page.navigate).not.toHaveBeenCalled();
     expect(page.nodes.get('#title')?.textContent).toBe('Setup did not complete');
-    expect(page.nodes.get('#message')?.textContent).toContain('remove this install before trying again');
+    expect(page.nodes.get('#message')?.textContent).toContain('Do not start another installation');
     expect(page.nodes.get('#message')?.textContent).not.toContain('safe to return');
     const link = page.nodes.get('#detail')?.append.mock.calls.at(-1)?.[0];
-    expect(link).toMatchObject({ href: 'https://deploy.ankka.ai', textContent: 'Remove this install' });
+    expect(link).toMatchObject({ href: '/__ankka/install', textContent: 'Resume this setup' });
+  });
+
+  it('offers a new cleanup approval on the original installer after the install grant is lost', async () => {
+    const proof = `0.${'A'.repeat(86)}`;
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({
+      status: 'INCOMPLETE', cleanup: 'approval_required', cleanupRecovery: proof,
+      failure: { code: 'revocation_unconfirmed', reason: 'grant_lost' },
+    }));
+    const page = await openPage(converging, fetch);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(page.nodes.get('#title')?.textContent).toBe('Removal needs your approval');
+    expect(page.nodes.get('#detail')?.append.mock.calls.at(-1)?.[0]).toMatchObject({
+      href: `https://deploy.ankka.ai/result#cleanup=${proof}`, textContent: 'Review removal',
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(page.navigate).not.toHaveBeenCalled();
   });
 
   it('does not treat a lost removal response as success or open management', async () => {
     let polls = 0;
+    const proof = `1800000000000.${'B'.repeat(86)}`;
     const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
       if (url === '/__ankka/install/cleanup') return new Promise<Response>(() => undefined);
       polls += 1;
       if (polls === 1) {
-        return Response.json({ status: 'CONVERGING', cleanup: 'removing', failure: { code: 'provider_recovery_required', reason: 'unexpected' } });
+        return Response.json({ status: 'CONVERGING', cleanup: 'removing', cleanupRecovery: proof,
+          failure: { code: 'provider_recovery_required', reason: 'unexpected' } });
       }
       throw new Error('temporary_address_closed');
     });
@@ -155,6 +173,8 @@ describe('customer install final navigation', () => {
     expect(page.nodes.get('#title')?.textContent).toBe('Removal was not confirmed');
     expect(page.nodes.get('#message')?.textContent).toContain('lost contact');
     expect(page.nodes.get('#message')?.textContent).not.toContain('safe to return');
+    expect(page.nodes.get('#detail')?.append.mock.calls.at(-1)?.[0]?.href)
+      .toBe(`https://deploy.ankka.ai/result#cleanup=${proof}`);
   });
 
   it('says in one fixed sentence what happens to the management token while the install runs', async () => {

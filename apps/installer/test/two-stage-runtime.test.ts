@@ -3,6 +3,7 @@ import * as v from 'valibot';
 import type { BoundaryObject } from '../src/boundary';
 import { BOOTSTRAP_COOKIE, PUBLIC_ORIGIN, REQUIRED_OAUTH_SCOPES, SESSION_COOKIE } from '../src/constants';
 import { base64UrlDecode, base64UrlEncode } from '../src/crypto';
+import { signBootstrapCleanup } from '../src/cloudflare-gateway-ownership-proof';
 import { DeployError } from '../src/errors';
 import { parseDeploySelection, verifyStaticDeployPlanIntegrity } from '../src/schema';
 import { configuredSetupSchema, signWorkerSetupConfiguration } from '../src/worker-setup-permit';
@@ -684,6 +685,57 @@ describe('clean hosted two-stage runtime', () => {
     expect(await parsed(expired, errorSchema)).toEqual({ code: 'session_expired' });
     expect(browser.bootstrapCookie).toBeNull();
     expect(h.events).toEqual([]);
+  });
+
+  it('accepts only a signed, eligible cleanup for this exact handed-off shell, then requests fresh consent', async () => {
+    const key = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+    const other = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+    const ownershipPublicKey = base64UrlEncode(new Uint8Array(await crypto.subtle.exportKey('raw', key.publicKey)));
+    const h = await harness({ ownershipPublicKey });
+    const { browser, state } = await authorized(h);
+    await callback(h, browser, `code=${AUTHORIZATION_CODE}&state=${state}`);
+    const current = await currentPhase(h, browser);
+    h.customer.installId = current.provision?.installId ?? '';
+    h.customer.release = current.plan?.releaseId ?? '';
+    h.customer.healthStatus = 200;
+    const ready = await parsed(await read(h, browser, '/api/bootstrap/handoff'), handoffResponseSchema);
+    const fragment = v.parse(v.looseObject({ bootstrapId: v.string() }),
+      JSON.parse(new TextDecoder().decode(base64UrlDecode(new URL(ready.handoffUrl ?? '').hash.slice(1)))));
+    const root = {
+      bootstrapId: fragment.bootstrapId, installId: h.customer.installId,
+      workerId: WORKER_ID, namespaceId: NAMESPACE_ID, versionId: VERSION_ID,
+    };
+    const recovery = await signBootstrapCleanup(root, NOW + 20_000, key.privateKey);
+    const start = (body: BoundaryObject) => mutate(h, browser, 'POST', '/api/cleanup', body);
+    for (const invalid of [
+      {}, { recovery }, { recovery: recovery.replace(String(NOW + 20_000), '0') },
+      { recovery: await signBootstrapCleanup(root, 0, other.privateKey) },
+      { recovery: await signBootstrapCleanup({ ...root, namespaceId: '2'.repeat(32) }, 0, key.privateKey) },
+      { recovery: await signBootstrapCleanup({ ...root, versionId: DEPLOYMENT_ID }, 0, key.privateKey) },
+    ]) expect((await start(invalid)).status).toBe(409);
+    expect((await start({ recovery, workerId: WORKER_ID })).status).toBe(400);
+    expect((await currentPhase(h, browser)).phase).toBe('handed_off');
+    expect(h.cleanupCalls).toHaveLength(0);
+    h.clock.now += 20_001;
+    const cleanup = await parsed(await start({ recovery }), bootstrapResponseSchema);
+    const url = new URL(cleanup.authorizationUrl);
+    expect(url.searchParams.get('scope')).toBe('workers-scripts.write');
+    expect((await start({ recovery })).status).toBe(409);
+    expect(await currentPhase(h, browser)).toMatchObject({
+      phase: 'cleanup_required', cleanup: { reason: 'bootstrap_failed', completedAt: null },
+    });
+    for (const stored of h.namespace.states.values()) {
+      expect(stored.storage.sqlFake.state?.stateJson).not.toContain(recovery);
+    }
+    await callback(h, browser, `error=access_denied&state=${url.searchParams.get('state')}`);
+    expect(h.cleanupCalls).toHaveLength(0);
+    const retry = await parsed(await start({}), bootstrapResponseSchema);
+    const retryState = new URL(retry.authorizationUrl).searchParams.get('state');
+    expect(retryState).not.toBe(url.searchParams.get('state'));
+    expect((await callback(h, browser, `code=${AUTHORIZATION_CODE}&state=${retryState}`)).status).toBe(303);
+    expect(h.cleanupCalls).toHaveLength(1);
+    expect(await currentPhase(h, browser)).toMatchObject({ phase: 'draft', provision: null });
+    expect((await start({ recovery })).status).toBe(409);
   });
 
   it.each([0, 75])('completes cleanup when Durable Object authorization starts %i ms after the request', async (delay) => {

@@ -339,7 +339,8 @@ describe('customer bootstrap convergence driver', () => {
       failureReason: 'preflight_fresh_collision_dns_record_list',
       cleanup: { phase: 'removing' },
     });
-    expect(await driver.finishOwnedCleanup()).toBe('removed');
+    expect(await Promise.all([driver.finishOwnedCleanup(), driver.finishOwnedCleanup()]))
+      .toEqual(['removed', 'removed']);
     expect(removals).toBe(1);
     expect(revocations.count).toBe(1);
     expect(driver.holdsGrant).toBe(false);
@@ -348,6 +349,26 @@ describe('customer bootstrap convergence driver', () => {
       failureReason: 'preflight_fresh_collision_dns_record_list',
       cleanup: { phase: 'removed' },
     });
+  });
+
+  it('keeps a shell committed to removal after an object restart loses the grant', async () => {
+    const converging = await convergingState();
+    const state = new MemoryState({ ...converging.state, cleanup: { phase: 'removing' } });
+    const driver = new CustomerBootstrapConvergenceDriver({
+      state, transport: transportCounting({ count: 0 }), publicClientId: CLIENT_ID,
+      now: () => NOW + 50, schedule: async () => undefined,
+      converge: async () => { throw new Error('must not resume setup'); },
+      removeOwnedBootstrap: async () => { throw new Error('must not reuse a lost grant'); },
+    });
+    expect(await driver.continue()).toBe('settled');
+    expect(driver.cleanupDeadline).toBeNull();
+    expect(state.stored).toMatchObject({
+      status: 'INCOMPLETE', oauth: null, cleanup: { phase: 'approval_required' },
+    });
+    if (state.stored === undefined) throw new Error('missing bootstrap state');
+    await expect(startCustomerBootstrapOauth({
+      current: state.stored, now: NOW + 51, sessionSecret: 'a'.repeat(43),
+    })).rejects.toMatchObject({ code: 'final' });
   });
 
   it('asks for a fresh removal when the failure may have created final resources', async () => {
