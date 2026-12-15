@@ -87,7 +87,7 @@ const GORGIAS_URL = 'https://mcp.gorgias.com/mcp';
 const READ_SCOPE = 'openid email profile offline tickets:read';
 const OAUTH_KEY = 'ankka-mcp-gateway/source-oauth/v1';
 
-async function gorgiasFixture(run, { granted = READ_SCOPE, supported = [...READ_SCOPE.split(' '), 'tickets:write', 'account:write'], registeredScope } = {}) {
+async function gorgiasFixture(run, { granted = READ_SCOPE, supported = [...READ_SCOPE.split(' '), 'tickets:write', 'account:write'], registeredScope, input } = {}) {
   const gateway = await pausedGateway({ endpoint: GORGIAS_URL, publicCatalogue: true });
   const stub = gateway.env.ADMIN_STATE.get('v1:management');
   const registrations = [], imports = [];
@@ -127,9 +127,10 @@ async function gorgiasFixture(run, { granted = READ_SCOPE, supported = [...READ_
     }
     assert.fail('Unexpected outbound request');
   }, async () => {
-    const started = await post('/source-oauth/start', { schemaVersion: 1, actionId: gateway.action.actionId,
-      sourceId: gateway.source.id, revision: gateway.revision, actorEmail: 'admin@example.com' });
-    await run({ started, registrations, imports, storage: gateway.storage, sourceId: gateway.source.id, accessToken,
+    const start = options => post('/source-oauth/start', { schemaVersion: 1, actionId: gateway.action.actionId,
+      sourceId: gateway.source.id, revision: gateway.revision, actorEmail: 'admin@example.com', ...options });
+    const started = await start(input);
+    await run({ start, started, registrations, imports, storage: gateway.storage, sourceId: gateway.source.id, accessToken,
       async finish() {
         const authorization = new URL((await started.clone().json()).authorizationUrl);
         return post('/source-oauth/callback', { actorEmail: 'admin@example.com', state: authorization.searchParams.get('state'),
@@ -138,7 +139,7 @@ async function gorgiasFixture(run, { granted = READ_SCOPE, supported = [...READ_
   });
 }
 
-test('Gorgias requests only ticket-read and identity scopes and imports the confirmed grant', async () => {
+test('Gorgias defaults to ticket-read and identity scopes and imports the confirmed grant', async () => {
   await gorgiasFixture(async ({ started, finish, registrations, imports, storage, accessToken }) => {
     assert.equal(started.status, 200);
     const authorization = new URL((await started.clone().json()).authorizationUrl);
@@ -152,6 +153,61 @@ test('Gorgias requests only ticket-read and identity scopes and imports the conf
     assert.equal(storage.snapshot(OAUTH_KEY), undefined);
     assert.equal(JSON.stringify(storage.writes).includes(accessToken), false);
   });
+});
+
+test('Gorgias requests the chosen provider scopes and previews without replacing an active attempt', async () => {
+  const oauthScopes = ['openid', 'records:write', 'reports:read'];
+  const supported = [...oauthScopes, 'tickets:read', 'account:write'];
+  await gorgiasFixture(async ({ start, started, finish, registrations, imports, storage, sourceId }) => {
+    assert.equal(started.status, 200);
+    const authorization = new URL((await started.clone().json()).authorizationUrl);
+    assert.equal(authorization.searchParams.get('scope'), oauthScopes.join(' '));
+    const diagnosticKey = `ankka-mcp-gateway/source-oauth-diagnostic/v1/${sourceId}`;
+    const before = storage.snapshot(diagnosticKey);
+    const preview = await start({ previewScopes: true });
+    assert.deepEqual(await preview.json(), { schemaVersion: 1, supportedScopes: supported, selectedScopes: ['openid', 'tickets:read'] });
+    assert.deepEqual(storage.snapshot(diagnosticKey), before);
+    assert.equal(registrations.length, 1);
+    assert.equal(registrations[0].scope, oauthScopes.join(' '));
+    assert.equal((await finish()).status, 200);
+    assert.equal(imports[0].registration_info.scope, oauthScopes.join(' '));
+    assert.deepEqual(imports[0].config.scopes_supported, oauthScopes);
+    assert.equal(imports[0].tokens.scope, 'reports:read records:write openid');
+  }, { input: { oauthScopes }, supported, granted: 'reports:read records:write openid' });
+});
+
+test('Gorgias refuses invalid selections and registration changes before consent', async () => {
+  for (const options of [
+    ...[null, 'tickets:write', [], ['tickets:read', 'tickets:read'], ['unsupported:write'],
+      ['tickets:read tickets:write'], [true]].map(oauthScopes => ({ input: { oauthScopes } })),
+    { input: { previewScopes: false } },
+    { input: { previewScopes: true, oauthScopes: ['tickets:write'] } },
+    { input: { oauthScopes: ['tickets:write'] }, supported: ['tickets:read'] },
+    { input: { oauthScopes: ['tickets:read', 'tickets:write'] }, registeredScope: 'tickets:read' },
+    { input: { oauthScopes: ['tickets:write'] }, registeredScope: 'tickets:write account:write' },
+  ]) {
+    await gorgiasFixture(async ({ started, storage, registrations, imports }) => {
+      assert.ok([400, 409].includes(started.status));
+      assert.equal(registrations.length, options.registeredScope ? 1 : 0);
+      assert.equal(storage.snapshot(OAUTH_KEY), undefined);
+      assert.equal(imports.length, 0);
+    }, options);
+  }
+});
+
+test('requesting one Gorgias write does not permit others or accept missing permissions', async () => {
+  for (const [granted, reason] of [
+    ['tickets:read', 'requested_scope_missing'],
+    ['tickets:read tickets:write account:write', 'unrequested_account_write'],
+    ['tickets:read tickets:write users:write', 'unrequested_write_scope'],
+    ['tickets:read tickets:write customers:read', 'unrequested_scope'],
+  ]) {
+    await gorgiasFixture(async ({ finish, imports, storage, sourceId }) => {
+      assert.equal((await finish()).status, 409);
+      assert.equal(imports.length, 0);
+      assert.equal(storage.snapshot(`ankka-mcp-gateway/source-oauth-diagnostic/v1/${sourceId}`).reason, reason);
+    }, { input: { oauthScopes: ['tickets:read', 'tickets:write'] }, granted });
+  }
 });
 
 test('Gorgias records only a fixed reason for refused token scopes before credential import', async () => {

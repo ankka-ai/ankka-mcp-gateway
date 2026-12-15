@@ -49,6 +49,7 @@ function pausedApi(action: SourceActionSummary | null, source: ManagedSource = s
     discoverSource: vi.fn<GatewayAdminApi['discoverSource']>(), prepareBigQueryRemoval: vi.fn(), removeSourceDraft: vi.fn(), saveSourceDraft: vi.fn(), prepareSourceAction: vi.fn<GatewayAdminApi['prepareSourceAction']>(),
     getSourceActions: vi.fn<GatewayAdminApi['getSourceActions']>(async () => snapshot), getSourceAction: vi.fn(), cancelSourceAction: vi.fn(),
     getSourceActionTools: vi.fn<GatewayAdminApi['getSourceActionTools']>(async () => tools),
+    getSourcePermissions: vi.fn<NonNullable<GatewayAdminApi['getSourcePermissions']>>(),
     reconnectSource: vi.fn<GatewayAdminApi['reconnectSource']>(), switchSourceToServiceToken: vi.fn(), authorizeSource: vi.fn<GatewayAdminApi['authorizeSource']>(), chooseSourceActionTools: vi.fn<GatewayAdminApi['chooseSourceActionTools']>(), getInstalledSourceTools: vi.fn(), updateInstalledSourceTools: vi.fn(), renameInstalledSource: vi.fn(),
     prepareRuntimeAction: vi.fn(), getRuntimeAction: vi.fn(), prepareTeardownAction: vi.fn(), getTeardownAction: vi.fn(),
     getManagementCredentialStatus: vi.fn(), prepareManagementCredentialAction: vi.fn(), setAgentEntrance: vi.fn(), removeAgentEntrance: vi.fn(), verifyManagementAccess: vi.fn(), getConnect: vi.fn(), saveConnectExamples: vi.fn(), setConnectPage: vi.fn(),
@@ -66,9 +67,9 @@ describe('choosing the tools of a connected sign-in connector', () => {
   })
 
   it.each([
-    ['Gorgias', 'https://mcp.gorgias.com/mcp', 'Gorgias authorization here is limited to reading tickets. Other Gorgias operations may be unavailable.'],
+    ['Gorgias', 'https://mcp.gorgias.com/mcp', 'You’ll choose individual Gorgias permissions before signing in. Ticket reads are selected by default.'],
     ['Meta Ads', 'https://mcp.facebook.com/ads', 'Meta Ads authorization here is limited to reporting. Your gateway checks Meta’s granted permissions before connecting; campaign, budget, and catalog changes are not allowed. Connect only the ad accounts you want to share with your team.'],
-  ])('saves %s without enabling its preview tools and explains its read-only connection', async (label, url, notice) => {
+  ])('saves %s without enabling its preview tools and explains the default permissions', async (label, url, notice) => {
     const user = userEvent.setup()
     const api = pausedApi(null)
     api.getSources.mockResolvedValue({ schemaVersion: 1, revision: 4, applyMode: 'account_token', installationEnabled: true, sources: [] })
@@ -100,6 +101,8 @@ describe('choosing the tools of a connected sign-in connector', () => {
     api.authorizeSource.mockRejectedValue(new GatewayApiError(409, 'source_oauth_unavailable'))
     render(<GatewayProvider api={api}><SourcesPage /></GatewayProvider>)
     const button = await screen.findByRole('button', { name: 'Authorize connector' })
+    expect(screen.queryByRole('button', { name: 'Choose permissions' })).not.toBeInTheDocument()
+    expect(api.getSourcePermissions).not.toHaveBeenCalled()
     await waitFor(() => expect(button).toBeEnabled())
     await user.click(button)
     expect(api.authorizeSource).toHaveBeenCalledExactlyOnceWith(ACTION_ID, 4, signInDraft.id)
@@ -107,6 +110,56 @@ describe('choosing the tools of a connected sign-in connector', () => {
     expect(screen.getByRole('link', { name: 'Open connector in Cloudflare' })).toHaveAttribute('href', CONNECTION_URL)
     expect(api.prepareSourceAction).not.toHaveBeenCalled()
     expect(api.chooseSourceActionTools).not.toHaveBeenCalled()
+  })
+
+  it('previews Gorgias permissions and submits only the individual choices, independently of the selected tools', async () => {
+    const user = userEvent.setup()
+    const source = { ...signInDraft, label: 'Gorgias', url: 'https://mcp.gorgias.com/mcp', enabledTools: ['records_update'] }
+    const api = pausedApi(pause(), source, offered('connection_required'))
+    api.getSourcePermissions.mockResolvedValue({
+      schemaVersion: 1, supportedScopes: ['openid', 'tickets:read', 'tickets:write', 'account:write', 'custom:manage'], selectedScopes: ['openid', 'tickets:read'],
+    })
+    api.authorizeSource.mockRejectedValue(new GatewayApiError(409, 'source_oauth_scope_unsupported'))
+    render(<GatewayProvider api={api}><SourcesPage /></GatewayProvider>)
+    const preview = await screen.findByRole('button', { name: 'Choose permissions' })
+    await waitFor(() => expect(preview).toBeEnabled())
+    expect(api.getSourcePermissions).not.toHaveBeenCalled()
+    await user.click(preview)
+    expect(api.getSourcePermissions).toHaveBeenCalledExactlyOnceWith(ACTION_ID, 4, source.id)
+    expect(api.authorizeSource).not.toHaveBeenCalled()
+    const button = await screen.findByRole('button', { name: 'Authorize connector' })
+    const picker = within(screen.getByRole('region', { name: 'Gorgias permissions' }))
+    const scope = (name: string) => picker.getByRole('checkbox', { name })
+    expect(picker.getAllByRole('checkbox')).toHaveLength(5)
+    expect(picker.getByText(/account ownership/)).toBeVisible()
+    expect(scope('openid')).toBeChecked()
+    expect(scope('tickets:read')).toBeChecked()
+    expect(scope('tickets:write')).not.toBeChecked()
+    expect(scope('account:write')).not.toBeChecked()
+    await user.click(scope('openid'))
+    await user.click(scope('tickets:read'))
+    expect(button).toBeDisabled()
+    await user.click(scope('custom:manage'))
+    await user.click(scope('tickets:write'))
+    await user.click(button)
+    expect(api.authorizeSource).toHaveBeenCalledExactlyOnceWith(ACTION_ID, 4, source.id, undefined, ['tickets:write', 'custom:manage'])
+    expect(await screen.findByRole('alert')).toHaveTextContent('requested permissions')
+    expect(api.chooseSourceActionTools).not.toHaveBeenCalled()
+    expect(api.saveSourceDraft).not.toHaveBeenCalled()
+  })
+
+  it('keeps Gorgias authorization closed when the permission preview fails', async () => {
+    const user = userEvent.setup()
+    const api = pausedApi(pause(), { ...signInDraft, url: 'https://mcp.gorgias.com/mcp' }, offered('connection_required'))
+    api.getSourcePermissions.mockRejectedValue(new GatewayApiError(409, 'source_oauth_unavailable'))
+    render(<GatewayProvider api={api}><SourcesPage /></GatewayProvider>)
+    const preview = await screen.findByRole('button', { name: 'Choose permissions' })
+    await waitFor(() => expect(preview).toBeEnabled())
+    await user.click(preview)
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not load Gorgias permissions')
+    expect(screen.queryByRole('button', { name: 'Authorize connector' })).not.toBeInTheDocument()
+    expect(api.authorizeSource).not.toHaveBeenCalled()
+    expect(preview).toBeEnabled()
   })
 
   it('opens exact callback setup instructions when the upstream allowlist blocks sign-in', async () => {

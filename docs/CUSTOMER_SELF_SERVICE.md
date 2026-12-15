@@ -245,11 +245,18 @@ See [BigQuery Google authentication](BIGQUERY_GOOGLE_AUTH.md) for current
 compatibility evidence, least-privilege setup, cost-control gaps and acceptance
 gates.
 
-For `https://mcp.gorgias.com/mcp`, dashboard authorization requests only
-`tickets:read` and the advertised identity/session scopes `openid`, `email`,
-`profile`, and `offline`. The token response must explicitly confirm ticket
-read access without any unrequested scope before the grant is imported into
-Cloudflare. Broader Gorgias operations remain unavailable. An older Gorgias
+For `https://mcp.gorgias.com/mcp`, select **Choose permissions** before signing
+in. Your gateway lists the permissions Gorgias currently advertises. New
+connections start with ticket reads and the available sign-in permissions.
+On reconnect, review the previous selection when Cloudflare supplies it.
+Select individual permissions such as `tickets:write` for replies. Keep
+`offline` for token renewal. Review the [Gorgias scope reference](https://developers.gorgias.com/docs/oauth2-scopes)
+before granting access. For example, `account:write` allows ownership changes.
+
+Your team's allowed tools are a separate choice. Changing permissions does
+not enable any new tools, but it can make previously selected tools able to
+send replies or make other changes. The gateway refuses extra or unconfirmed
+data permissions before importing credentials into Cloudflare. An older Gorgias
 connector saved as **Public** must be removed and added again after updating
 the gateway; existing connector receipts are not rewritten automatically.
 

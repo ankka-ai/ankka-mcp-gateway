@@ -65,6 +65,29 @@ describe('connector installation recovery', () => {
     expect(api.authorizeSource).not.toHaveBeenCalled()
   })
 
+  it('prefills saved Gorgias permissions on reconnect without adding advertised writes', async () => {
+    const user = userEvent.setup()
+    const api = actionApi({ schemaVersion: 1, actions: [], blockingAction: null })
+    const source = { ...draft, label: 'Gorgias', url: 'https://mcp.gorgias.com/mcp', authMode: 'oauth' as const, status: 'installed' as const, enabledTools: ['get_ticket'] }
+    api.getSourcePermissions = vi.fn(async () => ({
+      schemaVersion: 1 as const, supportedScopes: ['tickets:read', 'tickets:write', 'other:write'], selectedScopes: ['tickets:read', 'tickets:write'],
+    }))
+    api.getSources = vi.fn(async () => ({ ...sources, sources: [source] }))
+    api.checkSourceConnection = vi.fn(async () => ({ schemaVersion: 1 as const, sourceId: source.id, state: 'connected' as const, reason: null, checkedAt: null }))
+    api.reconnectSource = vi.fn().mockRejectedValue(new GatewayApiError(409, 'source_oauth_unavailable'))
+    render(<GatewayProvider api={api}><SourcesPage /></GatewayProvider>)
+    await user.click(await screen.findByRole('button', { name: 'Sign in again to Gorgias' }, { timeout: 5000 }))
+    await user.click(screen.getByRole('button', { name: 'Choose permissions' }))
+    expect(api.getSourcePermissions).toHaveBeenCalledExactlyOnceWith(null, 4, source.id)
+    const write = await screen.findByRole('checkbox', { name: 'tickets:write' })
+    expect(write).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'other:write' })).not.toBeChecked()
+    await user.click(write)
+    await user.click(screen.getByRole('button', { name: 'Sign in to reconnect' }))
+    expect(api.reconnectSource).toHaveBeenCalledExactlyOnceWith(4, source.id, undefined, ['tickets:read'])
+    expect(api.updateInstalledSourceTools).not.toHaveBeenCalled()
+  })
+
   it('signs in again to a connected shared connector through the same reconnect dialog', async () => {
     const user = userEvent.setup()
     const api = actionApi({ schemaVersion: 1, actions: [], blockingAction: null })

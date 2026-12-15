@@ -156,9 +156,10 @@ tickets and changing helpdesk configuration.
 
 Live OAuth metadata advertises dynamic registration and granular read and
 write scopes. Its public tool catalogue is recognized as OAuth protected by
-the gateway's metadata probe. Dashboard authorization for this exact endpoint
-requests `tickets:read` and advertised identity/session scopes only, and refuses
-a token response that omits the granted scope or adds unrequested permissions.
+the gateway's metadata probe. For this exact endpoint, you can choose individual
+advertised permissions before sign-in. The gateway defaults to ticket reads and
+identity/session permissions, and refuses grants with missing data permissions
+or unrequested access.
 The public catalogue does not enable tools: select an exact allowlist after
 connection. Synthetic tests cover these boundaries; a real isolated provider
 connection and upstream read/write enforcement remain to be proved before

@@ -248,6 +248,17 @@ const sourceAuthorizationSchema = v.strictObject({
   expiresAt: v.string(),
 })
 export type SourceAuthorization = v.InferOutput<typeof sourceAuthorizationSchema>
+const oauthScopesSchema = v.pipe(
+  v.array(v.pipe(v.string(), v.maxLength(256), v.regex(/^[\x21\x23-\x5B\x5D-\x7E]+$/u))),
+  v.maxLength(100),
+  v.check(scopes => new Set(scopes).size === scopes.length && scopes.join(' ').length <= 4096),
+)
+const sourcePermissionsSchema = v.pipe(v.strictObject({
+  schemaVersion: v.literal(1),
+  supportedScopes: v.pipe(oauthScopesSchema, v.minLength(1)),
+  selectedScopes: oauthScopesSchema,
+}), v.check(({ supportedScopes, selectedScopes }) => selectedScopes.every(scope => supportedScopes.includes(scope))))
+export type SourcePermissions = v.InferOutput<typeof sourcePermissionsSchema>
 /** A saved tool choice: the draft revision the paused installation is now bound to, and its exact allowlist. */
 const sourceToolChoiceSchema = v.strictObject({
   allTools: v.optional(v.boolean()),
@@ -580,8 +591,9 @@ export interface GatewayAdminApi {
   cancelSourceAction(actionId: string): Promise<SourceAction>
   /** The real tools of a paused sign-in installation, once Cloudflare has synced them. */
   getSourceActionTools(actionId: string): Promise<SourceActionTools>
-  authorizeSource(actionId: string, revision: number, sourceId: string, metaAppId?: string): Promise<SourceAuthorization>
-  reconnectSource(revision: number, sourceId: string, metaAppId?: string): Promise<SourceAuthorization>
+  getSourcePermissions?(actionId: string | null, revision: number, sourceId: string): Promise<SourcePermissions>
+  authorizeSource(actionId: string, revision: number, sourceId: string, metaAppId?: string, oauthScopes?: string[]): Promise<SourceAuthorization>
+  reconnectSource(revision: number, sourceId: string, metaAppId?: string, oauthScopes?: string[]): Promise<SourceAuthorization>
   /**
    * Moves an installed shared sign-in connector to an Access service token you write into Cloudflare yourself:
    * `start` creates its new server record, `continue` resumes, `rollback` returns to the sign-in record while it exists.
@@ -623,7 +635,7 @@ const ERROR_MESSAGES = new Map([
   ['source_oauth_unavailable', 'This connector could not be authorized here. Try again, or open it in Cloudflare for manual OAuth setup.'],
   ['source_oauth_redirect_not_allowed', 'This connector’s Cloudflare Access application does not allow your gateway callback. Add the URL below to its Managed OAuth redirect allowlist, then try again.'],
   ['source_oauth_meta_app_required', 'Enter your Meta App ID and register the callback URL shown on this connector. Meta does not allow automatic registration for this client.'],
-  ['source_oauth_scope_unsupported', 'The provider did not confirm the required read-only permissions, or granted additional permissions. Authorization stopped before importing credentials.'],
+  ['source_oauth_scope_unsupported', 'The provider did not confirm the requested permissions or granted extra access. Your gateway stopped before importing credentials.'],
   ['bigquery_setup_invalid', 'Review the query project and dataset names before continuing.'],
   ['preview_only', 'This is a local preview. Open your deployed gateway to connect BigQuery.'],
   ['bigquery_setup_conflict', 'Check the existing BigQuery setup before starting another attempt.'],
@@ -959,9 +971,16 @@ export class HttpGatewayAdminApi implements GatewayAdminApi {
     return this.#request(`/api/source-actions/${encodeURIComponent(actionId)}/tools`, sourceActionToolsSchema)
   }
 
-  authorizeSource(actionId: string, revision: number, sourceId: string, metaAppId?: string): Promise<SourceAuthorization> {
+  getSourcePermissions(actionId: string | null, revision: number, sourceId: string): Promise<SourcePermissions> {
+    const path = actionId === null ? `/api/sources/${encodeURIComponent(sourceId)}` : `/api/source-actions/${encodeURIComponent(actionId)}`
+    return this.#request(`${path}/authorize`, sourcePermissionsSchema, {
+      method: 'POST', body: JSON.stringify({ schemaVersion: 1, revision, sourceId: actionId === null ? undefined : sourceId, previewScopes: true }),
+    })
+  }
+
+  authorizeSource(actionId: string, revision: number, sourceId: string, metaAppId?: string, oauthScopes?: string[]): Promise<SourceAuthorization> {
     return this.#request(`/api/source-actions/${encodeURIComponent(actionId)}/authorize`, sourceAuthorizationSchema, {
-      method: 'POST', body: JSON.stringify({ schemaVersion: 1, revision, sourceId, metaAppId }),
+      method: 'POST', body: JSON.stringify({ schemaVersion: 1, revision, sourceId, metaAppId, oauthScopes }),
     })
   }
 
@@ -971,9 +990,9 @@ export class HttpGatewayAdminApi implements GatewayAdminApi {
     })
   }
 
-  reconnectSource(revision: number, sourceId: string, metaAppId?: string): Promise<SourceAuthorization> {
+  reconnectSource(revision: number, sourceId: string, metaAppId?: string, oauthScopes?: string[]): Promise<SourceAuthorization> {
     return this.#request(`/api/sources/${encodeURIComponent(sourceId)}/authorize`, sourceAuthorizationSchema, {
-      method: 'POST', body: JSON.stringify({ schemaVersion: 1, revision, metaAppId }),
+      method: 'POST', body: JSON.stringify({ schemaVersion: 1, revision, metaAppId, oauthScopes }),
     })
   }
 

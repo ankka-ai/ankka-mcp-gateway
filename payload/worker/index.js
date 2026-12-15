@@ -6150,18 +6150,17 @@ async function discoverSourceOauth(sourceUrl) {
   const supported = resourceMetadata.scopes_supported ?? metadata.scopes_supported ?? [];
   if (!Array.isArray(supported) || supported.length > 100 || !supported.every((scope) =>
     oauthText(scope, 256) && /^[\x21\x23-\x5B\x5D-\x7E]+$/u.test(scope)) || supported.join(' ').length > 4096) sourceOauthFailure();
-  const scopes = sourceOauthScopes(sourceUrl, supported);
   return {
-    config: { issuer: metadata.issuer, ...endpoints, resource: sourceUrl, scopes_supported: scopes },
+    config: { issuer: metadata.issuer, ...endpoints, resource: sourceUrl },
     requireIssuer: metadata.authorization_response_iss_parameter_supported === true,
-    scope: scopes.join(' '),
+    supported,
   };
 }
 
 const GORGIAS_MCP_URL = 'https://mcp.gorgias.com/mcp';
-// This connection is deliberately limited to ticket reads. Supported scopes
-// are a catalogue, not consent to all of the provider's read/write authority.
-const GORGIAS_TICKET_SCOPES = Object.freeze(['openid', 'email', 'profile', 'offline', 'tickets:read']);
+// A provider catalogue or selected tool name never opts a connection into writes.
+const GORGIAS_IDENTITY = ['openid', 'email', 'profile', 'offline'];
+const GORGIAS_DEFAULT = [...GORGIAS_IDENTITY, 'tickets:read'];
 const META_ADS_MCP_URL = 'https://mcp.facebook.com/ads';
 const META_ADS_TOKEN_ENDPOINT = 'https://graph.facebook.com/v26.0/oauth/access_token';
 // Meta's reviewed OAuth endpoints span three origins. Keep this exception
@@ -6178,14 +6177,33 @@ const META_ADS_READ_SCOPES = Object.freeze(['ads_mcp_management', 'ads_read']);
 const META_ADS_GRANTED_SCOPES = Object.freeze([...META_ADS_READ_SCOPES, 'public_profile']);
 const META_ADS_PERMISSIONS_URL = 'https://graph.facebook.com/v26.0/me/permissions';
 
+// The dashboard and Management handoff share one permission preview and
+// re-discover the supported list on submission. No provider call registers
+// a client during preview. A reconnect never adds a newly advertised scope.
+function gorgiasScopeChoice(supported, savedScope, input) {
+  if (!supported.length || supported.some(value => value.includes(',')) || new Set(supported).size !== supported.length) {
+    sourceOauthFailure('source_oauth_scope_unsupported');
+  }
+  const previous = savedScope?.split(' ');
+  const defaults = GORGIAS_DEFAULT.filter(value => supported.includes(value));
+  if (input.previewScopes) {
+    return (previous ?? defaults).filter(value => supported.includes(value));
+  }
+  const selected = input.oauthScopes ?? previous ?? defaults;
+  if (!selected.length || new Set(selected).size !== selected.length ||
+      !selected.every(value => supported.includes(value)) ||
+      (!input.oauthScopes && !previous && !selected.includes('tickets:read'))) {
+    sourceOauthFailure('source_oauth_scope_unsupported');
+  }
+  return selected;
+}
+
 function sourceOauthScopes(sourceUrl, supported) {
   if (sourceUrl === META_ADS_MCP_URL) {
     if (!META_ADS_READ_SCOPES.every((scope) => supported.includes(scope))) sourceOauthFailure('source_oauth_scope_unsupported');
     return [...META_ADS_READ_SCOPES];
   }
-  if (sourceUrl !== GORGIAS_MCP_URL) return supported;
-  if (!supported.includes('tickets:read')) sourceOauthFailure('source_oauth_scope_unsupported');
-  return GORGIAS_TICKET_SCOPES.filter((scope) => supported.includes(scope));
+  return supported;
 }
 
 // Classify the refusal without retaining any provider-supplied scope names.
@@ -6196,9 +6214,11 @@ function gorgiasScopeRefusal(scope, requested) {
   if (scope.includes(',')) return 'scope_comma_separated';
   const granted = scope.split(' ');
   if (granted.includes('')) return 'scope_spacing_invalid';
-  if (granted.some((value) => value.endsWith(':write'))) return 'unrequested_write_scope';
-  if (!granted.includes('tickets:read')) return 'ticket_read_missing';
-  const extra = granted.filter((value) => !GORGIAS_TICKET_SCOPES.includes(value) || !requested.includes(value));
+  const extra = granted.filter(value => !requested.includes(value));
+  if (extra.includes('account:write')) return 'unrequested_account_write';
+  if (extra.some(value => value.endsWith(':write'))) return 'unrequested_write_scope';
+  if (requested.includes('tickets:read') && !granted.includes('tickets:read')) return 'ticket_read_missing';
+  if (requested.some(value => !GORGIAS_IDENTITY.includes(value) && !granted.includes(value))) return 'requested_scope_missing';
   if (extra.length === 1 && extra[0] === 'offline_access') return 'unrequested_offline_access';
   return extra.length ? 'unrequested_scope' : null;
 }
@@ -6415,9 +6435,15 @@ async function checkSourceOauthCallback(context, env, config, redirectUri) {
   sourceOauthFailure('source_oauth_redirect_not_allowed');
 }
 
+function sourceOauthOptions(input) {
+  return ['metaAppId', 'previewScopes', 'oauthScopes'].filter(key => Object.hasOwn(input ?? {}, key));
+}
+
 async function startSourceOauth(storage, env, input) {
-  if (!exactKeys(input, ['schemaVersion', 'actionId', 'sourceId', 'revision', 'actorEmail',
-      ...(Object.hasOwn(input ?? {}, 'metaAppId') ? ['metaAppId'] : []),
+  const options = sourceOauthOptions(input);
+  if (options.length > 1 || (options.includes('previewScopes') && input.previewScopes !== true) ||
+      (options.includes('oauthScopes') && (!Array.isArray(input.oauthScopes) || !input.oauthScopes.length || input.oauthScopes.length > 100)) ||
+      !exactKeys(input, ['schemaVersion', 'actionId', 'sourceId', 'revision', 'actorEmail', ...options,
       ...(Object.hasOwn(input ?? {}, 'remote') ? ['remote'] : [])]) ||
       (Object.hasOwn(input ?? {}, 'remote') && input.remote !== true) || input.schemaVersion !== 1 ||
       (input.actionId !== null && !ACTION_ID.test(input.actionId)) || (input.actionId === null && input.remote) ||
@@ -6425,20 +6451,28 @@ async function startSourceOauth(storage, env, input) {
       !Number.isSafeInteger(input.revision) || input.revision < 1) return sourceToolsRefusal(400, 'source_oauth_invalid');
   const context = await ownedSourceOauthContext(storage, env, input);
   if (context instanceof Response) return context;
-  // Starting over invalidates the previous attempt, including after discovery fails.
-  await storage.delete(SOURCE_OAUTH_KEY);
+  // Previewing permissions must not interrupt an active sign-in.
+  if (!input.previewScopes) await storage.delete(SOURCE_OAUTH_KEY);
   const meta = context.source.url === META_ADS_MCP_URL;
   if (meta && (!isText(input.metaAppId) || !/^[1-9][0-9]{0,31}$/u.test(input.metaAppId))) {
     sourceOauthFailure('source_oauth_meta_app_required');
   }
   if (!meta && Object.hasOwn(input, 'metaAppId')) return sourceToolsRefusal(400, 'source_oauth_invalid');
-  const discovered = await discoverSourceOauth(context.source.url);
-  const { config, requireIssuer } = discovered;
-  const scope = context.scope ?? discovered.scope;
-  if (context.scope !== undefined) {
-    config.scopes_supported = scope ? scope.split(' ') : [];
-    verifySourceOauthScope(context.source.url, scope, config.scopes_supported, 'authorization_start');
+  const gorgias = context.source.url === GORGIAS_MCP_URL;
+  if (!gorgias && (input.previewScopes || input.oauthScopes)) return sourceToolsRefusal(400, 'source_oauth_invalid');
+  const { config, requireIssuer, supported } = await discoverSourceOauth(context.source.url);
+  if (gorgias) {
+    const selected = gorgiasScopeChoice(supported, context.scope, input);
+    if (input.previewScopes) return fixedJson(200, { schemaVersion: 1, supportedScopes: supported, selectedScopes: selected });
+    config.scopes_supported = selected;
+  } else {
+    config.scopes_supported = sourceOauthScopes(context.source.url, supported);
+    if (context.scope !== undefined) {
+      config.scopes_supported = context.scope ? context.scope.split(' ') : [];
+      verifySourceOauthScope(context.source.url, context.scope, config.scopes_supported, 'authorization_start');
+    }
   }
+  const scope = config.scopes_supported.join(' ');
   const origin = `https://${parseManagementEnvironment(env).managementHostname}`;
   const redirectUri = `${origin}${input.remote ? `${MANAGEMENT_MCP_PATH}/oauth/callback` : SOURCE_OAUTH_CALLBACK}`;
   await checkSourceOauthCallback(context, env, config, redirectUri);
@@ -6547,7 +6581,7 @@ async function handleSourceReconnect(request, env) {
       (request.headers.has('sec-fetch-site') && request.headers.get('sec-fetch-site') !== 'same-origin') ||
       request.headers.get('content-type')?.split(';')[0] !== 'application/json') return sourceToolsRefusal(403, 'origin_required');
   const input = await readJsonInput(request, SOURCE_SAVE_REQUEST_LIMIT_BYTES);
-  if (!exactKeys(input, ['schemaVersion', 'revision', ...(Object.hasOwn(input ?? {}, 'metaAppId') ? ['metaAppId'] : [])])) {
+  if (!exactKeys(input, ['schemaVersion', 'revision', ...sourceOauthOptions(input)])) {
     return sourceToolsRefusal(400, 'source_oauth_invalid');
   }
   const stub = adminStateStub(env, 'v1:management');
@@ -8385,6 +8419,7 @@ export class AdminState {
         const attempt = url.pathname.endsWith('/callback') ? await this.state.storage.get(SOURCE_OAUTH_KEY) : input;
         const sourceId = attempt?.sourceId;
         const record = async (diagnostic) => {
+          if (url.pathname.endsWith('/start') && input?.previewScopes === true) return;
           if (SOURCE_ID.test(sourceId ?? '')) await this.state.storage.put(
             `ankka-mcp-gateway/source-oauth-diagnostic/v1/${sourceId}`,
             { ...diagnostic, at: new Date().toISOString() });
@@ -11224,8 +11259,7 @@ async function handleSourceActions(request, env, authorizedAccess = null) {
     if (access.actor.kind !== 'human' || (request.headers.has('sec-fetch-site') && request.headers.get('sec-fetch-site') !== 'same-origin') ||
         request.headers.get('content-type')?.split(';')[0] !== 'application/json') return sourceToolsRefusal(403, 'origin_required');
     const input = await readJsonInput(request, SOURCE_SAVE_REQUEST_LIMIT_BYTES);
-    if (!exactKeys(input, ['schemaVersion', 'revision', 'sourceId',
-      ...(Object.hasOwn(input ?? {}, 'metaAppId') ? ['metaAppId'] : [])])) return sourceToolsRefusal(400, 'source_oauth_invalid');
+    if (!exactKeys(input, ['schemaVersion', 'revision', 'sourceId', ...sourceOauthOptions(input)])) return sourceToolsRefusal(400, 'source_oauth_invalid');
     try {
       return await stub.fetch(new Request('https://admin-state.invalid/source-oauth/start', {
         method: 'POST', headers: { 'content-type': 'application/json' },
@@ -12889,6 +12923,28 @@ function managementMcpPage(title, content, { head = '', headers = {} } = {}) {
     'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" } });
 }
 
+function gorgiasPermissionPage({ supportedScopes, selectedScopes }, revision) {
+  const section = (label, values) => {
+    if (!values.length) return '';
+    const boxes = values.map(value => {
+      const scope = htmlAttribute(value);
+      return `<label><input type="checkbox" name="scope" value="${scope}"${selectedScopes.includes(value) ? ' checked' : ''}> ${scope}</label>`;
+    });
+    return `<fieldset><legend>${label}</legend><div>${boxes.join('')}</div></fieldset>`;
+  };
+  return managementMcpPage('Choose Gorgias permissions',
+    `<p>Choose what this shared connection can access. Your team can use only the tools you allow in the gateway.</p>
+    <form method="post"><input type="hidden" name="revision" value="${revision}">
+    ${section('Sign-in and other permissions', supportedScopes.filter(value => !/:(read|write)$/u.test(value)))}
+    ${section('Read', supportedScopes.filter(value => value.endsWith(':read')))}
+    <p>Write access can send customer replies or change settings. The <code>account:write</code> permission can change account ownership.</p>
+    ${section('Write', supportedScopes.filter(value => value.endsWith(':write')))}
+    <button>Continue to provider</button></form>`,
+    { head: `<style>fieldset{margin:1.25rem 0;padding:0;border:0;min-width:0}legend{font-weight:600;margin-bottom:.6rem}
+      fieldset div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.25rem}
+      label{cursor:pointer;font-size:.9rem;padding:.35rem 0;overflow-wrap:anywhere}input{vertical-align:middle}</style>` });
+}
+
 async function managementMcpBrowser(request, env) {
   const url = new URL(request.url);
   const access = await managementSourceAccess(request, env);
@@ -12910,12 +12966,28 @@ async function managementMcpBrowser(request, env) {
   if (!source) return sourceToolsRefusal(409, 'source_tools_unavailable');
   if (source.url === META_ADS_MCP_URL && request.method === 'GET') return managementMcpPage('Connect Meta Ads',
     '<p>Meta requires your developer app’s App ID and a registered callback. Enter the App ID on your connector to continue.</p><p><a href="/sources">Open Connectors</a></p>');
+  const authorize = options => stub.fetch(new Request('https://admin-state.invalid/source-oauth/start', { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: canonicalJson({ schemaVersion: 1, actionId: match[1],
+      sourceId: source.id, revision: sources.revision, actorEmail: access.actorEmail, remote: true, ...options }) }));
+  if (source.url === GORGIAS_MCP_URL && request.method === 'GET') {
+    const preview = await authorize({ previewScopes: true });
+    if (!preview.ok) return preview;
+    return gorgiasPermissionPage(await preview.json(), sources.revision);
+  }
   if (request.method === 'GET') return managementMcpPage('Authorize your source',
     '<p>Continue to your provider to connect this source. Then return to your agent to finish setup.</p><form method="post"><button>Continue to provider</button></form>');
   if (!sameOriginMutation(request)) return sourceToolsRefusal(403, 'origin_required');
-  const response = await stub.fetch(new Request('https://admin-state.invalid/source-oauth/start', { method: 'POST',
-    headers: { 'content-type': 'application/json' }, body: canonicalJson({ schemaVersion: 1, actionId: match[1],
-      sourceId: source.id, revision: sources.revision, actorEmail: access.actorEmail, remote: true }) }));
+  const options = {};
+  if (source.url === GORGIAS_MCP_URL) {
+    const form = new URLSearchParams(await readBoundedText(request, 16_384) ?? '');
+    if (request.headers.get('content-type')?.split(';')[0] !== 'application/x-www-form-urlencoded' ||
+        [...form.keys()].some(key => key !== 'scope' && key !== 'revision') || form.getAll('revision').length !== 1) {
+      return sourceToolsRefusal(400, 'source_oauth_invalid');
+    }
+    if (form.get('revision') !== String(sources.revision)) return sourceActionConflict('draft_changed');
+    options.oauthScopes = form.getAll('scope');
+  }
+  const response = await authorize(options);
   if (!response.ok) return response;
   const body = await response.json();
   // Browsers apply this page's `form-action 'self'` to a redirect that answers its form, so a 303 to the
