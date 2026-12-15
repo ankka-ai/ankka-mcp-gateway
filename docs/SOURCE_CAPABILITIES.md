@@ -2,15 +2,52 @@
 
 Connected MCP servers can expose read and edit tools through the gateway. In
 **Sources**, connect the server, review its actual tool list, and select the
-tools your team needs. For an installed source, use **Edit tools**. Saving the
-selection updates the exact Cloudflare allowlist. Newly discovered tools remain
-disabled until selected; a gateway update does not expand tool selections or
-provider permissions.
+tools your team needs. For an installed source, use **Edit tools**. By default
+new tools stay disabled until you select them. If you explicitly enable
+**All tools**, future tools are included even before you review them. An
+upgrade preserves your choice and the permissions granted by the provider.
 
 An edit tool also needs permission at the provider. Authorize only the operations
 and records you intend to share. Existing read-only grants and dedicated read-only
 endpoints cannot acquire write authority merely by selecting another tool.
 Provider credentials remain in your Cloudflare account.
+
+## Review catalogue changes
+
+Open **Edit tools** to see the available tools alongside your saved selection.
+Choose **Refresh tools** to check again. Your gateway reads its own built-in
+catalogues directly. For a shared remote connection, refresh requests a
+[capability sync](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/#synchronize-the-mcp-server)
+and reads the result from Cloudflare. If each user signs in separately,
+the gateway can only read Cloudflare’s saved list. The check time shows
+when the gateway read that list. The provider may have changed since
+Cloudflare last synced it. After a failed sync, choose **Refresh tools**
+again to retry. Reopening the editor keeps the failure visible.
+
+An activated API tool may appear in your gateway before Cloudflare can
+map it. If saving asks you to sync the connector, sync its capabilities
+in Cloudflare and save your selection again.
+
+**Review changes** compares the last successful check with the catalogue you
+last reviewed. On the first review every available tool is new. A rename
+appears as an unavailable name and a new name. Decide separately whether to
+allow the new name. A changed input schema may require different arguments,
+and an output change can affect an agent that processes the result. You can
+only see changes to fields the source and Cloudflare supply. Even identical
+metadata cannot establish that the provider still runs the same code.
+
+Review the selection before you save. Refreshing alone never runs a tool or
+changes assignments. A failed or incomplete check keeps the last successful
+list available for reference. Check again before saving if the list is stale
+or changed while you were reviewing it.
+
+Your gateway stores two bounded snapshots in your Cloudflare account.
+Large catalogues show shorter previews. The gateway compares hashes of the
+original fields even when only a preview fits. Changing a connector from
+shared sign-in to a service token clears its previous catalogue.
+The review history contains no invocation arguments,
+results or credentials. Treat the descriptions and annotations as untrusted
+provider content.
 
 ## Who can edit
 

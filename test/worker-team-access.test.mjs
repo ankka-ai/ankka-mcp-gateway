@@ -5622,9 +5622,17 @@ test('built-in API sources install, isolate data access, update Team policies an
   const callsBefore = invoked.filter((command) => command.operation === 'call').length;
   assert.equal((await rpc('tools/call', { name: 'listStock', arguments: {} })).body.error.code, -32602);
   assert.equal(invoked.filter((command) => command.operation === 'call').length, callsBefore);
-  server.tools = catalogue.body.result.tools;
   const review = await (await gateway.api(installedToolsPath(source.id))).json();
   assert.deepEqual(review.enabledTools, ['getStock']);
+  assert.equal(review.review.refresh, 'gateway');
+  assert.deepEqual(review.tools.map(({ name }) => name), ['getStock', 'listStock']);
+  assert.equal(invoked.filter((command) => command.operation === 'call').length, callsBefore);
+  const beforeSync = gateway.provider.requests.length;
+  await refused(await putInstalledTools(gateway, source.id, review.revision, ['getStock', 'listStock']),
+    409, 'source_sync_required');
+  assertNoMutation(gateway.provider, beforeSync);
+  assert.equal(gateway.managementStorage.snapshot(SOURCE_TOOL_EDIT_KEY) ?? null, null);
+  server.tools = catalogue.body.result.tools;
   const selected = await putInstalledTools(gateway, source.id, review.revision, ['getStock', 'listStock']);
   assert.equal(selected.status, 200, await selected.clone().text());
   assert.equal((await rpc('tools/call', { name: 'listStock', arguments: {} })).body.result.isError, false);
@@ -5966,6 +5974,165 @@ function putInstalledTools(gateway, sourceId, revision, enabledTools, options = 
     method: 'PUT', body: { schemaVersion: 1, revision, enabledTools }, ...options,
   });
 }
+
+test('catalogue review keeps every name and hashes omitted text in a large catalogue', () => fixture(async (gateway) => {
+  const { source, serverId } = await installAdditionalSource(gateway);
+  const server = gateway.provider.state.servers.get(serverId);
+  server.tools = manyTools(500).map((tool) => ({ ...tool, description: '界'.repeat(2000) }));
+  server.tools[0].name = 'company_lookup';
+  const path = installedToolsPath(source.id);
+  const initial = await (await gateway.api(path)).json();
+  assert.equal(initial.tools.length, 500);
+  assert.ok(initial.tools[0].description.endsWith('…'));
+  const saved = await gateway.api(path, { method: 'PUT', body: { schemaVersion: 1, revision: initial.revision,
+    enabledTools: initial.enabledTools, catalogueDigest: initial.review.digest } });
+  assert.equal(saved.status, 200, await saved.clone().text());
+  server.tools[0].description = '界'.repeat(1999) + 'x';
+  const changed = await (await gateway.api(path)).json();
+  assert.deepEqual(changed.review.changes, [{ name: 'company_lookup', status: 'changed',
+    fields: ['description'], previousDescription: initial.tools[0].description }]);
+}));
+
+test('catalogue review compares complete definitions, rejects stale saves and preserves explicit permissions', () => fixture(async (gateway) => {
+  const { source, serverId } = await installAdditionalSource(gateway);
+  const server = gateway.provider.state.servers.get(serverId);
+  const path = installedToolsPath(source.id);
+  const read = async () => (await gateway.api(path)).json();
+  const review = ({ revision, enabledTools, review }, changes = {}) => gateway.api(path, {
+    method: 'PUT', body: { schemaVersion: 1, revision, enabledTools, catalogueDigest: review.digest, ...changes },
+  });
+  server.tools = [{ name: 'company_lookup', description: 'Lookup.', inputSchema: { type: 'object', required: ['name'] } },
+    { name: 'old_name', description: 'Original name.' }];
+  const team = gateway.managementStorage.snapshot(TEAM_KEY);
+  const baseline = gateway.provider.requests.length;
+  const first = await read();
+  assert.equal(first.review.reviewedAt, null);
+  assert.deepEqual(first.review.changes.map(({ name, status }) => [name, status]), [['company_lookup', 'new'], ['old_name', 'new']]);
+  const acknowledged = await review(first);
+  assert.equal(acknowledged.status, 200, await acknowledged.clone().text());
+  assert.equal((await acknowledged.json()).revision, first.revision);
+  // The previous baseline changed even though the source revision did not.
+  await refused(await review(first), 409, 'source_catalogue_changed');
+  server.tools.reverse();
+  server.tools[1].inputSchema = { required: ['name'], type: 'object' };
+  assert.deepEqual((await read()).review.changes, []);
+  server.tools = [{ name: 'company_lookup', title: 'Lookup', description: 'Find a company.',
+    inputSchema: { type: 'object', required: ['id'] }, outputSchema: { type: 'object' },
+    annotations: { readOnlyHint: true } }, { name: 'new_name' }];
+  const changed = await read();
+  assert.deepEqual(changed.review.changes, [
+    { name: 'company_lookup', status: 'changed', previousDescription: 'Lookup.',
+      fields: ['title', 'description', 'inputSchema', 'outputSchema', 'annotations'] },
+    { name: 'new_name', status: 'new', fields: [] },
+    { name: 'old_name', status: 'unavailable', fields: [], previousDescription: 'Original name.' },
+  ]);
+  assert.deepEqual(changed.enabledTools, ['company_lookup']);
+  server.tools[0].inputSchema.required = ['id', 'another'];
+  await refused(await review(changed, { enabledTools: ['company_lookup', 'new_name'] }), 409, 'source_catalogue_changed');
+  assertNoMutation(gateway.provider, baseline);
+  const selected = await review(await read(), { enabledTools: ['company_lookup', 'new_name'] });
+  assert.equal(selected.status, 200, await selected.clone().text());
+  assert.deepEqual((await read()).review.changes, []);
+  assert.deepEqual(portalMapping(gateway, serverId).updated_tools.map(({ name }) => name), ['company_lookup', 'new_name']);
+  server.tools = [];
+  const empty = await read();
+  assert.equal(empty.state, 'ready');
+  assert.deepEqual(empty.review.changes.map(({ status }) => status), ['unavailable', 'unavailable']);
+  assert.equal((await review(empty)).status, 200);
+  server.tools = [{ name: 'company_lookup' }];
+  const returned = await read();
+  assert.deepEqual(returned.review.changes, [{ name: 'company_lookup', status: 'new', fields: [] }]);
+  assert.deepEqual(returned.enabledTools, ['company_lookup', 'new_name']);
+  assert.deepEqual(gateway.managementStorage.snapshot(TEAM_KEY), team);
+  const removed = await removeSource(gateway, source.id);
+  assert.equal(removed.status, 200, await removed.clone().text());
+  assert.equal(gateway.managementStorage.snapshot(`ankka-mcp-gateway/source-catalogue/v1/${source.id}`), null);
+}));
+
+test('catalogue refresh uses one owned sync, retains the last good list on errors and rejects incomplete responses', () => fixture(async (gateway) => {
+  const { source, serverId } = await installAdditionalSource(gateway);
+  const server = gateway.provider.state.servers.get(serverId);
+  const path = installedToolsPath(source.id);
+  const before = await (await gateway.api(path)).json();
+  assert.equal(before.review.refresh, 'sync');
+  const body = { schemaVersion: 1, revision: before.revision };
+  const refresh = (options = {}) => gateway.api(path, { method: 'POST', body, ...options });
+  const baseline = gateway.provider.requests.length;
+  await refused(await refresh({ extraHeaders: { origin: 'https://foreign.example.com' } }), 403, 'origin_required');
+  await refused(await refresh({ email: MEMBER }), 401, 'access_required');
+  await refused(await refresh({ body: { ...body, extra: true } }), 400, 'source_tools_invalid');
+  await refused(await refresh({ body: { ...body, revision: body.revision + 1 } }), 409, 'source_conflict');
+  assertNoMutation(gateway.provider, baseline);
+  let syncs = 0;
+  gateway.provider.hook(({ record }) => {
+    if (record.pathname === `${SERVERS_PATH}/${serverId}/sync` && record.method === 'POST') {
+      syncs += 1;
+      if (syncs === 2) return envelope({ status: 'ready', error_details: { cause: 'synthetic-private-provider-detail' } });
+      if (syncs === 1) server.tools.push({ name: 'new_name', inputSchema: { type: 'object', description: 'synthetic-private-schema' } });
+      return envelope({ status: 'ready' });
+    }
+  });
+  let synced = await (await refresh()).json();
+  assert.equal(syncs, 1);
+  assert.equal(synced.review.error, null);
+  assert.deepEqual(synced.tools.map(({ name }) => name), ['company_lookup', 'new_name']);
+  assert.deepEqual(synced.enabledTools, ['company_lookup']);
+  assert.doesNotMatch(JSON.stringify(gateway.managementStorage.snapshot(`ankka-mcp-gateway/source-catalogue/v1/${source.id}`)), /synthetic-private/u);
+  const stale = (result, error) => {
+    assert.equal(result.review.error, error);
+    assert.equal(result.review.digest, null);
+    assert.equal(result.review.checkedAt, synced.review.checkedAt);
+    assert.deepEqual(result.tools, synced.tools);
+    assert.deepEqual(result.review.changes, synced.review.changes);
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-private/u);
+  };
+  stale(await (await refresh()).json(), 'sync_failed');
+  // Opening the editor again cannot turn a stale provider cache into a successful sync.
+  stale(await (await gateway.api(path)).json(), 'sync_failed');
+  assert.equal(syncs, 2);
+  await refused(await gateway.api(path, { method: 'PUT', body: { ...body, enabledTools: synced.enabledTools,
+    catalogueDigest: synced.review.digest } }), 409, 'source_catalogue_changed');
+  synced = await (await refresh()).json();
+  assert.equal(syncs, 3);
+  assert.equal(synced.review.error, null);
+  assert.match(synced.review.digest, /^[a-f0-9]{64}$/u);
+  gateway.provider.hook(({ record }) => {
+    if (record.pathname === `${SERVERS_PATH}/${serverId}`) {
+      return Response.json({ success: true, result_info: { total_pages: 2 }, result: { ...server, tools: [] } });
+    }
+  });
+  stale(await (await gateway.api(path)).json(), 'incomplete');
+  for (const partial of [{ tools: [], nextCursor: 'more' }, { tools: [], result_info: { total_pages: 2 } },
+    { tools: manyTools(501) }, { tools: [{ name: 'duplicate' }, { name: 'duplicate' }] }]) {
+    gateway.provider.hook(({ record }) => {
+      if (record.pathname === `${SERVERS_PATH}/${serverId}`) return envelope({ ...server, ...partial });
+    });
+    stale(await (await gateway.api(path)).json(), 'incomplete');
+  }
+  gateway.provider.hook(undefined);
+  const mapping = portalMapping(gateway, serverId);
+  mapping.default_disabled = false;
+  const drift = gateway.provider.requests.length;
+  stale(await (await refresh()).json(), 'sync_failed');
+  assertNoMutation(gateway.provider, drift);
+}));
+
+test('catalogue review through Gateway Management requires explicit tool selection and binds the digest', () => fixture(async (gateway) => {
+  const { server } = await installManagementSource(gateway, ['get_installed_source_tools', 'update_installed_source_tools']);
+  const call = async (name, args = {}) => (await managementRpc(gateway, 'tools/call',
+    { name, arguments: { sourceId: MANAGEMENT_ID, ...args } })).body;
+  const before = (await call('get_installed_source_tools')).result.structuredContent.result;
+  assert.equal(before.review.refresh, 'gateway');
+  assert.equal((await call('refresh_installed_source_tools', { revision: before.revision })).error.code, -32602);
+  const enabledTools = [...before.enabledTools, 'refresh_installed_source_tools'].sort();
+  const updated = (await call('update_installed_source_tools', { revision: before.revision,
+    catalogueDigest: before.review.digest, enabledTools })).result.structuredContent;
+  assert.equal(updated.ok, true, JSON.stringify(updated.error));
+  const refreshed = (await call('refresh_installed_source_tools', { revision: updated.result.revision })).result.structuredContent;
+  assert.equal(refreshed.ok, true, JSON.stringify(refreshed.error));
+  assert.deepEqual(refreshed.result.review.changes, []);
+  assert.deepEqual(portalMapping(gateway, server.id).updated_tools.map(({ name }) => name), enabledTools);
+}));
 
 test('current capability reporting accepts legacy status without changing stored status or receipts', async () => fixture(async (gateway) => {
   const statusKey = 'ankka-mcp-gateway/public-status/v1';
@@ -8151,6 +8318,16 @@ test('All tools persists explicit consent, allows future catalogue tools, and ca
     const view = await dashboard.getInstalledSourceTools(installed.source.id);
     assert.equal(view.allTools, true);
     assert.ok(view.tools.some(tool => tool.name === 'company_future'));
+    assert.ok(view.review.changes.some(change => change.name === 'company_future' && change.status === 'new'));
+    const baseline = gateway.provider.requests.length;
+    const response = await gateway.api(installedToolsPath(installed.source.id), { method: 'PUT', body: {
+      schemaVersion: 1, revision, enabledTools: view.enabledTools, catalogueDigest: view.review.digest,
+    } });
+    assert.equal(response.status, 200, await response.clone().text());
+    const reviewed = await dashboard.getInstalledSourceTools(installed.source.id);
+    assert.equal(reviewed.allTools, true);
+    assert.deepEqual(reviewed.review.changes, []);
+    assertNoMutation(gateway.provider, baseline);
     assert.equal((await dashboard.getSources()).sources.find(source => source.id === installed.source.id).allTools, true);
   });
   // Provider default applies to names with no individual override, without another gateway save.

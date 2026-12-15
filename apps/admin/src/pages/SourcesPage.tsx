@@ -830,8 +830,9 @@ export function SourcesPage({ catalog = SOURCE_CATALOG }: SourcesPageProps) {
             installNote={blocker ? null : rollbackNote}
             onAuthorize={(sourceId) => void authorize(sourceId)}
             onLoadSourceTools={(sourceId) => api.getInstalledSourceTools(sourceId)}
-            onSaveSourceTools={async (sourceId, revision, enabledTools, toolMetadata, allTools) => {
-              await api.updateInstalledSourceTools(revision, sourceId, enabledTools, toolMetadata, undefined, allTools)
+            onRefreshSourceTools={api.refreshInstalledSourceTools?.bind(api)}
+            onSaveSourceTools={async (sourceId, revision, enabledTools, toolMetadata, allTools, catalogueDigest) => {
+              await api.updateInstalledSourceTools(revision, sourceId, enabledTools, toolMetadata, undefined, allTools, catalogueDigest)
               await refreshSources()
             }}
             tokenSwitch={sources.tokenSwitch}

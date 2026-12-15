@@ -372,6 +372,11 @@ qualification or proof that every narrower permission combination fails.
   sign-in source, read the receipt's own MCP server once to offer its synced
   tools and once more to validate the choice; both are the existing `GET` of an
   MCP server, and neither adds a provider write or a permission.
+  After installation, **Refresh tools** can request a
+  [capability sync](https://developers.cloudflare.com/api/mcp/servers/methods/sync/)
+  for the recorded server using the existing MCP Portals Write permission.
+  [Reviewing changes](SOURCE_CAPABILITIES.md#review-catalogue-changes) does
+  not require access to upstream credentials.
 - Team: read current owned Access policies, expose a verified read time, and
   save only a revision-bound batch. Validate resource ownership before writes;
   retain ambiguous writes for explicit recovery. Policy membership is not a

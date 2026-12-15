@@ -47,6 +47,30 @@ describe('connector installation recovery', () => {
     sessionStorage.removeItem(CONNECTION_CACHE_KEY)
   })
 
+  it('passes the latest tool review to the installed connector save', async () => {
+    const user = userEvent.setup()
+    const api = actionApi({ schemaVersion: 1, actions: [], blockingAction: null })
+    const source = { ...draft, status: 'installed' as const, enabledTools: ['datasets.list'] }
+    api.getSources = vi.fn(async () => ({ ...sources, sources: [source] }))
+    api.checkSourceConnection = vi.fn(async () => ({ schemaVersion: 1 as const, sourceId: source.id, state: 'connected' as const, reason: null, checkedAt: null }))
+    const listed = {
+      schemaVersion: 1 as const, sourceId: source.id, revision: 4, state: 'ready' as const, pendingTools: null,
+      enabledTools: source.enabledTools, tools: [{ name: 'datasets.list' }],
+      review: { checkedAt: '2026-10-08T12:00:00.000Z', reviewedAt: null, digest: 'a'.repeat(64), refresh: 'gateway' as const, error: null, changes: [] },
+    }
+    api.getInstalledSourceTools = vi.fn(async () => listed)
+    const digest = 'd'.repeat(64)
+    api.refreshInstalledSourceTools = vi.fn(async () => ({ ...listed, review: { ...listed.review, digest } }))
+    render(<GatewayProvider api={api}><SourcesPage /></GatewayProvider>)
+    await user.click(await screen.findByRole('button', { name: source.label }))
+    await user.click(screen.getByRole('button', { name: 'Edit tools' }))
+    expect(api.getInstalledSourceTools).toHaveBeenCalledExactlyOnceWith(source.id)
+    await user.click(await screen.findByRole('button', { name: 'Refresh tools' }))
+    expect(api.refreshInstalledSourceTools).toHaveBeenCalledExactlyOnceWith(source.id, 4)
+    await user.click(screen.getByRole('button', { name: 'Save tools' }))
+    expect(api.updateInstalledSourceTools).toHaveBeenCalledExactlyOnceWith(4, source.id, source.enabledTools, [], undefined, false, digest)
+  })
+
   it('reconnects an installed connector through the site, retaining a Cloudflare fallback', async () => {
     const user = userEvent.setup()
     const api = actionApi({ schemaVersion: 1, actions: [], blockingAction: null })

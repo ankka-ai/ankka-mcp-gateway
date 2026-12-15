@@ -4,11 +4,12 @@ import { Button } from './Button'
 import { syncedHintSummary } from './SourceToolChoice'
 import { ToolChecklist } from './ToolChecklist'
 
-interface InstalledSourceToolsProps {
+export interface InstalledSourceToolsProps {
   source: ManagedSource
   disabled: boolean
   onLoad(sourceId: string): Promise<InstalledSourceTools>
-  onSave(sourceId: string, revision: number, enabledTools: string[], toolMetadata?: ToolMetadata, allTools?: boolean): Promise<void>
+  onRefresh?: ((sourceId: string, revision: number) => Promise<InstalledSourceTools>) | undefined
+  onSave(sourceId: string, revision: number, enabledTools: string[], toolMetadata?: ToolMetadata, allTools?: boolean, catalogueDigest?: string): Promise<void>
 }
 
 const WAITING = {
@@ -18,36 +19,91 @@ const WAITING = {
   unsupported: 'Cloudflare’s synced list for this connector cannot be offered here. Nothing was changed.',
 } satisfies Record<Exclude<InstalledSourceTools['state'], 'ready'>, string>
 
-function selectedFrom(catalogue: InstalledSourceTools): string[] {
-  const names = new Set(catalogue.tools.map((tool) => tool.name))
-  return (catalogue.pendingTools ?? catalogue.enabledTools).filter((name) => names.has(name)).sort()
+const CHANGE_LABEL = { new: 'New', changed: 'Changed', unavailable: 'Unavailable' }
+const FIELD_LABEL = { title: 'title', description: 'description', inputSchema: 'input schema', outputSchema: 'output schema', annotations: 'annotations' }
+const REFRESH_HINT = {
+  gateway: 'Refresh tools reads the current list from your gateway.',
+  sync: 'Choose Refresh tools to ask Cloudflare to sync this connector and check its list.',
+  cached: 'With individual sign-in, refreshing only reads the list Cloudflare has already synced.',
+}
+const CHECK_ERROR = {
+  unavailable: 'Your gateway could not read this connector’s tools.',
+  incomplete: 'The connector returned an incomplete tool list.',
+  sync_failed: 'Cloudflare could not confirm a fresh sync.',
+}
+
+function CatalogueReview({ catalogue }: { catalogue: InstalledSourceTools }) {
+  const { review, tools, enabledTools, allTools } = catalogue
+  if (!review) return null
+  const { checkedAt, reviewedAt, changes, error } = review
+  const byName = new Map(tools.map((tool) => [tool.name, tool]))
+  const allowed = allTools ? tools.length : enabledTools.filter(name => byName.has(name)).length
+  const counts = { new: 0, changed: 0, unavailable: 0 }
+  for (const change of changes) counts[change.status]++
+  return (
+    <div className="mb-3 grid gap-2 text-xs leading-5 text-kumo-subtle">
+      {error ? <p role="alert" className="text-kumo-danger">{CHECK_ERROR[error]} {checkedAt ? 'Showing the last complete list. ' : ''}Try again before saving.</p> : null}
+      {checkedAt ? <p className="font-medium text-kumo-default">{tools.length} available · {allowed} allowed{allTools ? ' · All tools includes future additions' : ''}</p> : null}
+      <p>Last successful check {checkedAt ? <time dateTime={checkedAt}>{new Date(checkedAt).toLocaleString()}</time> : 'pending'}. {REFRESH_HINT[review.refresh]}</p>
+      {checkedAt && changes.length > 0 ? (
+        <details className="rounded-lg border border-kumo-line p-3">
+          <summary className="cursor-pointer font-medium text-kumo-default">Review changes · {counts.new} new · {counts.changed} changed · {counts.unavailable} unavailable</summary>
+          <p className="mt-2">{reviewedAt ? <>Compared with your review on <time dateTime={reviewedAt}>{new Date(reviewedAt).toLocaleString()}</time>.</> : 'This is your first review. All available tools are marked New.'} {allTools ? 'Your All tools setting allows new tools automatically.' : 'New names never inherit permission from a renamed tool.'}</p>
+          {changes.some(change => change.fields.includes('inputSchema') || change.fields.includes('outputSchema')) ? <p className="mt-1">Schema changes can affect which arguments a tool accepts or how your client reads the result.</p> : null}
+          <ul className="mt-2 max-h-64 divide-y divide-kumo-line overflow-y-auto" aria-label="Tool changes" tabIndex={0}>
+            {changes.map(change => {
+              const tool = byName.get(change.name)
+              return (
+                <li key={change.name} className="break-words py-2">
+                  <span className="font-medium text-kumo-default">{CHANGE_LABEL[change.status]}</span> · <code className="break-all">{change.name}</code>
+                  {change.fields.length ? <span> · {change.fields.map(field => FIELD_LABEL[field]).join(', ')}</span> : null}
+                  {change.previousDescription ? <p>Previously · {change.previousDescription}</p> : null}
+                  {tool?.description ? <p>Now · {tool.description}</p> : null}
+                </li>
+              )
+            })}
+          </ul>
+        </details>
+      ) : checkedAt && reviewedAt ? <p>No changes since your last review.</p> : null}
+    </div>
+  )
 }
 
 /**
  * Review an installed connector’s available tools and save its permission mode.
  * New tools start unselected unless the operator opted into all current and future tools.
  */
-export function InstalledSourceToolsEditor({ source, disabled, onLoad, onSave }: InstalledSourceToolsProps) {
+export function InstalledSourceToolsEditor({ source, disabled, onLoad, onRefresh, onSave }: InstalledSourceToolsProps) {
   const [open, setOpen] = useState(false)
   const [catalogue, setCatalogue] = useState<InstalledSourceTools | null>(null)
-  const [selected, setSelected] = useState<string[]>([])
+  const [selection, setSelection] = useState<string[]>([])
   const [allTools, setAllTools] = useState(false)
   const [metadata, setMetadata] = useState<ToolMetadata>([])
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [needsRefresh, setNeedsRefresh] = useState(false)
+  const pending = catalogue?.pendingTools ?? null
+  const refresh = catalogue?.review && !pending ? onRefresh : undefined
 
   async function load() {
     setLoading(true)
     setError(null)
     try {
-      const next = await onLoad(source.id)
+      const next = refresh && catalogue ? await refresh(source.id, catalogue.revision) : await onLoad(source.id)
+      // A refresh of the same revision must preserve unsaved choices and aliases.
+      if (!catalogue || next.revision !== catalogue.revision || pending || next.pendingTools) {
+        setSelection(next.pendingTools ?? next.enabledTools)
+        setAllTools(next.pendingAllTools ?? next.allTools ?? false)
+        setMetadata(next.pendingToolMetadata ?? next.toolMetadata ?? [])
+      }
       setCatalogue(next)
-      setSelected(selectedFrom(next))
-      setAllTools(next.pendingAllTools ?? next.allTools ?? false)
-      setMetadata(next.pendingToolMetadata ?? next.toolMetadata ?? [])
+      setNeedsRefresh(false)
       setOpen(true)
     } catch (cause) {
+      setNeedsRefresh(true)
+      // Reload the saved selection before requesting a sync at a new revision.
+      if (cause instanceof GatewayApiError && cause.code === 'source_conflict') setCatalogue(null)
       setError(cause instanceof GatewayApiError ? cause.message : 'The gateway request failed. Refresh and try again.')
       setOpen(true)
     } finally {
@@ -56,14 +112,19 @@ export function InstalledSourceToolsEditor({ source, disabled, onLoad, onSave }:
   }
 
   const catalogueNames = new Set(catalogue?.tools.map((tool) => tool.name))
+  const selected = selection.filter(name => catalogueNames.has(name))
   const selectedNames = new Set(catalogue && !allTools ? selected : [])
+  const review = catalogue?.review
+  const statusByName = new Map(review?.changes.map(change => [change.name, CHANGE_LABEL[change.status]]))
+  const stale = needsRefresh || Boolean(review && (review.error || !review.digest))
+  const empty = review && catalogue?.state === 'ready' && catalogue.tools.length === 0 && !pending
   const metadataByName = new Map<string, ToolMetadata[number]>()
   for (const entry of catalogue ? metadata : []) {
     if (!metadataByName.has(entry.name)) metadataByName.set(entry.name, entry)
   }
 
   async function save() {
-    if (!catalogue) return
+    if (!catalogue || stale) return
     const choice = catalogue.pendingTools ?? (allTools ? catalogue.tools.map((tool) => tool.name) : [...selected]).sort()
     const chosen = new Set(choice)
     const selectedMetadata = metadata.filter((entry) => chosen.has(entry.name))
@@ -88,10 +149,19 @@ export function InstalledSourceToolsEditor({ source, disabled, onLoad, onSave }:
         if (entry.description?.trim()) result.description = entry.description.trim()
         return result
       }).filter((entry) => entry.alias || entry.description)
-      await onSave(source.id, catalogue.revision, choice, overrides, allTools)
+      if (empty && review?.digest) {
+        // An empty list can be acknowledged without dropping the saved grants.
+        await onSave(source.id, catalogue.revision, catalogue.enabledTools, catalogue.toolMetadata, catalogue.allTools ?? false, review.digest)
+      } else if (review?.digest) {
+        await onSave(source.id, catalogue.revision, choice, overrides, allTools, review.digest)
+      } else {
+        await onSave(source.id, catalogue.revision, choice, overrides, allTools)
+      }
       setOpen(false)
       setCatalogue(null)
     } catch (cause) {
+      if (cause instanceof GatewayApiError && cause.code === 'source_catalogue_changed') setNeedsRefresh(true)
+      if (cause instanceof GatewayApiError && cause.code === 'source_conflict') setCatalogue(null)
       setError(cause instanceof GatewayApiError ? cause.message : 'The gateway request failed. Refresh and try again.')
     } finally {
       setSaving(false)
@@ -99,29 +169,33 @@ export function InstalledSourceToolsEditor({ source, disabled, onLoad, onSave }:
   }
 
   const busy = disabled || loading || saving
-  const pending = catalogue?.pendingTools ?? null
-  const missing = catalogue === null ? [] : (pending ?? catalogue.enabledTools).filter((name) => !catalogueNames.has(name))
+  const missing = catalogue?.state !== 'ready' || stale || empty ? [] : (pending ?? catalogue.enabledTools).filter((name) => !catalogueNames.has(name))
   const builtin = catalogue?.catalogueSource === 'gateway'
   const ready = catalogue?.state === 'ready'
-  const canSave = ready === true && (allTools ? catalogue?.tools.length > 0 : selected.length > 0) && (pending === null || missing.length === 0)
+  const canSave = ready && !stale && (empty || (allTools ? catalogue.tools.length > 0 : selected.length > 0)) && (!pending || missing.length === 0)
 
   return (
     <div className="mt-4">
       <Button type="button" variant="secondary" className="pressable" disabled={busy} loading={loading} onClick={() => void load()}>
-        {open ? 'Check again' : 'Edit tools'}
+        {!open ? 'Edit tools' : refresh ? 'Refresh tools' : 'Check again'}
       </Button>
       {open ? (
         <div className="mt-4">
           {loading ? <p className="text-sm text-kumo-subtle">Reading this connector’s available tools…</p> : null}
           {error ? <p role="alert" className="text-sm text-kumo-danger">{error}</p> : null}
-          {catalogue && !loading ? (
+          {catalogue ? (
             <>
-              {catalogue.state === 'ready' ? (
+              <CatalogueReview catalogue={catalogue} />
+              {empty ? <p className="text-sm leading-6 text-kumo-subtle">No tools are available. Marking this list as reviewed keeps your existing permissions if these tools return.</p> : catalogue.state === 'ready' ? (
                 <p className="text-sm leading-6 text-kumo-subtle">
-                  {catalogue.tools.length} tools {builtin ? 'in your installed gateway release' : 'in Cloudflare’s synced list'}. Choose individual tools or allow all current and future tools.
+                  {review ? null : <>{catalogue.tools.length} tools {builtin ? 'in your installed gateway release' : 'in Cloudflare’s synced list'}. </>}Choose individual tools or allow all current and future tools.
                 </p>
               ) : <p className="text-sm leading-6 text-kumo-subtle">{WAITING[catalogue.state]}</p>}
-              {ready && catalogue.tools.length > 0 ? <p className="mt-2 text-xs leading-5 text-kumo-subtle">{builtin ? 'This list comes from your gateway. Saving your selection automatically syncs Gateway Management with Cloudflare when needed.' : syncedHintSummary(catalogue.tools)}</p> : null}
+              {ready && catalogue.tools.length > 0 ? <p className="mt-2 text-xs leading-5 text-kumo-subtle">{!builtin
+                ? syncedHintSummary(catalogue.tools)
+                : !review || source.id === 'source-616e6b6b616d6370'
+                ? 'This list comes from your gateway. Saving your selection automatically syncs Gateway Management with Cloudflare when needed.'
+                : 'This list comes from your gateway. If Cloudflare has not picked up a new tool, sync the connector in Cloudflare before saving.'}</p> : null}
               {missing.length > 0 ? (
                 <p className="mt-3 text-sm leading-6 text-kumo-subtle">
                   {builtin ? 'These previously allowed tools are not in the installed gateway release. Review your selection before saving.' : pending
@@ -130,20 +204,21 @@ export function InstalledSourceToolsEditor({ source, disabled, onLoad, onSave }:
                   <span className="mt-2 flex flex-wrap gap-2">{missing.map((name) => <code key={name} className="tool-chip break-all">{name}</code>)}</span>
                 </p>
               ) : null}
-              {ready ? (
+              {ready && !empty ? (
                 <div className="mt-4">
                   <ToolChecklist
                     tools={catalogue.tools}
+                    statusByName={statusByName}
                     selected={pending ?? selected}
-                    onChange={setSelected}
+                    onChange={setSelection}
                     allTools={allTools}
                     onAllToolsChange={setAllTools}
                     listLabel={`${source.label} ${builtin ? 'available' : 'synced'} tools`}
                     missingDescription={builtin ? 'This tool has no description in the installed gateway release.' : 'This tool has no description in Cloudflare’s synced list.'}
-                    disabled={busy || pending !== null}
+                    disabled={busy || stale || pending !== null}
                     renderDetails={(tool) => (allTools || selectedNames.has(tool.name)) ? (
                       <ToolPresentation name={tool.name} upstreamDescription={tool.description ?? ''}
-                        value={metadataByName.get(tool.name)} disabled={busy || pending !== null}
+                        value={metadataByName.get(tool.name)} disabled={busy || stale || pending !== null}
                         onChange={(entry) => setMetadata((current) => [
                           ...current.filter((item) => item.name !== tool.name), ...(entry ? [entry] : []),
                         ].sort((a, b) => a.name.localeCompare(b.name)))} />
@@ -151,9 +226,10 @@ export function InstalledSourceToolsEditor({ source, disabled, onLoad, onSave }:
                   />
                 </div>
               ) : null}
-              <p className="mt-4 text-xs leading-5 text-kumo-subtle">Custom names and descriptions help your client choose tools. Original names still control the allowlist. Reconnect your client after saving to refresh its tool list.</p>
+              {review?.digest && !empty && !pending ? <p className="mt-4 text-xs leading-5 text-kumo-subtle">Saving marks this list as reviewed and applies your selection. Team access stays the same.</p> : null}
+              {!empty ? <p className="mt-4 text-xs leading-5 text-kumo-subtle">Custom names and descriptions help your client choose tools. Original names still control the allowlist. Reconnect your client after saving to refresh its tool list.</p> : null}
               <Button type="button" variant="primary" className="pressable mt-3" disabled={busy || !canSave} loading={saving} onClick={() => void save()}>
-                {pending ? 'Finish tool update' : 'Save tools'}
+                {pending ? 'Finish tool update' : empty ? 'Mark as reviewed' : 'Save tools'}
               </Button>
             </>
           ) : null}

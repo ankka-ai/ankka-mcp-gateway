@@ -22,7 +22,7 @@ const COMPONENTS = Object.freeze({
 });
 const TREE_SHA256 = Object.freeze({
   installer: 'b5f03f7e55903146d645f5a54ec2215c24046a0b38df6d519d5f10ad944f75f3',
-  worker: '2ff2c4ff715394a9527a403c9d74f3c6a2507a9256f94702e401591bca44b587',
+  worker: '94376f33dcae63d46d57e5ac8ce3901b8cf83f4e56ba309efd4509034e387f2e',
   'worker-cleanup': '35b1d075e05285bd7a3cff7dc11afc7ebda258276f3380204a19510b3c1f8a9a',
   'worker-retirement': '757311596630d21599397caf0ef43e07c4c8d005148bff280ba8ee538d9d6c9f',
 });

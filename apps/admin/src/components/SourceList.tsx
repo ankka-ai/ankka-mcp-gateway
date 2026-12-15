@@ -1,14 +1,14 @@
 import { Button } from './Button'
 import { DisclosureTrigger } from './Disclosure'
 import { SourceIcon } from './SourceIcon'
-import { InstalledSourceName, InstalledSourceToolsEditor } from './InstalledSourceTools'
+import { InstalledSourceName, InstalledSourceToolsEditor, type InstalledSourceToolsProps } from './InstalledSourceTools'
 import { SourceRemoval } from './SourceRemoval'
 import { GatewayApiError } from '../api'
 import { ConnectionDetails, ConnectionStatus, useSourceConnections } from './SourceConnection'
 import { ServiceTokenSwitchPanel } from './ServiceToken'
 import { MagnifyingGlass } from '@phosphor-icons/react'
 import { Fragment, type ReactNode, useId, useState } from 'react'
-import type { InstalledSourceTools, ManagedSource, ServiceTokenSwitch, ServiceTokenSwitchOperation, SourceConnection, ToolMetadata } from '../api'
+import type { ManagedSource, ServiceTokenSwitch, ServiceTokenSwitchOperation, SourceConnection } from '../api'
 
 // Gateway-hosted sources (agent-authored API sources and the feedback source) sign each person in individually.
 const gatewayHostedSource = (id: string) => id === 'source-666565646261636b' || id === 'source-67756964656d6170' || /^source-a9[a-f0-9]{14}$/u.test(id)
@@ -44,8 +44,9 @@ interface SourceListProps {
   canRemove?(sourceId: string): boolean
   removeDisabled?: boolean
   onRemoveDraft?(sourceId: string): void
-  onLoadSourceTools?(sourceId: string): Promise<InstalledSourceTools>
-  onSaveSourceTools?(sourceId: string, revision: number, enabledTools: string[], toolMetadata?: ToolMetadata, allTools?: boolean): Promise<void>
+  onLoadSourceTools?: InstalledSourceToolsProps['onLoad']
+  onRefreshSourceTools?: InstalledSourceToolsProps['onRefresh']
+  onSaveSourceTools?: InstalledSourceToolsProps['onSave']
   onRenameSource?(sourceId: string, label: string, company?: string): Promise<void>
   sourceToolsDisabled?: boolean
   /** An open switch to an Access service token, as the gateway's journal records it. */
@@ -53,7 +54,7 @@ interface SourceListProps {
   onTokenSwitch?(sourceId: string, operation: ServiceTokenSwitchOperation): Promise<void>
 }
 
-export function SourceList({ sources, connectionRevision, onCheckConnection, installationEnabled, authorizeDisabled = false, isBusy, installationDetails, draftLabel, installNote = null, onAuthorize, onReconnect, onShareManagement, removalEnabled, removalDisabled, removalCredentialConfigured, pendingRemovalSourceId, managedBigQuerySourceIds = [], removalNote = null, onRemove, onRefresh, canRemove, removeDisabled = false, onRemoveDraft, onLoadSourceTools, onSaveSourceTools, onRenameSource, sourceToolsDisabled = false, tokenSwitch = null, onTokenSwitch }: SourceListProps) {
+export function SourceList({ sources, connectionRevision, onCheckConnection, installationEnabled, authorizeDisabled = false, isBusy, installationDetails, draftLabel, installNote = null, onAuthorize, onReconnect, onShareManagement, removalEnabled, removalDisabled, removalCredentialConfigured, pendingRemovalSourceId, managedBigQuerySourceIds = [], removalNote = null, onRemove, onRefresh, canRemove, removeDisabled = false, onRemoveDraft, onLoadSourceTools, onRefreshSourceTools, onSaveSourceTools, onRenameSource, sourceToolsDisabled = false, tokenSwitch = null, onTokenSwitch }: SourceListProps) {
   const [sharing, setSharing] = useState(false)
   const [shareError, setShareError] = useState<string | null>(null)
   async function shareManagement() {
@@ -214,6 +215,7 @@ export function SourceList({ sources, connectionRevision, onCheckConnection, ins
                           source={source}
                           disabled={isBusy || sourceToolsDisabled}
                           onLoad={onLoadSourceTools}
+                          onRefresh={onRefreshSourceTools}
                           onSave={onSaveSourceTools}
                         />
                       ) : null}

@@ -46,6 +46,8 @@ adapter, and base64 decoder. It verifies:
   commits source and Team changes together, and preserves the root receipt.
   The same restart check covers an unfinished source paused before sign-in,
   including removal of its retained installation action after cleanup.
+- Catalogue review retains both the reviewed tools and a later successful
+  check across a restart, including when the next provider read fails.
 - Team access resumes a seven-source change after a workerd restart, retaining
   verified and uncertain policy writes in SQLite. It recognizes a committed
   write whose response was lost and skips redundant checks on completed targets.

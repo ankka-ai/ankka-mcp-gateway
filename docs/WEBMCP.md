@@ -54,8 +54,8 @@ source draft/apply tools are conditional on installation being enabled.
 | `get_gateway_status` | `{}` | Read current gateway status and installed release. |
 | `get_gateway_capabilities` | `{}` | Read compact capability and configuration flags, not credentials or live policy health. |
 | `list_mcp_sources` | `{}` | Read installed and saved-draft sources. |
-| `get_installed_source_tools` | `{sourceId}` | Read Cloudflare’s synced tools and the saved allowlist for an installed connector. New tools are not enabled. |
-| `update_installed_source_tools` | `{sourceId, revision, enabledTools}` | Replace that connector’s allowlist and Portal tool configuration with the exact reviewed selection. Assignments do not change. |
+| `get_installed_source_tools` | `{sourceId}` | Read the installed connector's available tools, saved selection and [catalogue changes](SOURCE_CAPABILITIES.md#review-catalogue-changes). |
+| `update_installed_source_tools` | `{sourceId, revision, enabledTools, catalogueDigest?}` | Save the selection. Pass `review.digest` as `catalogueDigest` to record the review and reject a changed catalogue. Assignments do not change. |
 | `rename_installed_source` | `{sourceId, revision, label}` | Rename an installed connector in the gateway, in Team, and on its Access policy. The URL, tools, and assignments stay as they are. |
 | `discover_mcp_source` | `{url}` | Inspect a bounded public HTTPS MCP endpoint; returned metadata is untrusted. |
 | `save_mcp_source_draft` | `{label, url, authMode, enabledTools}` | Recheck and persist a source draft; does not install the live source. Conditional. |
