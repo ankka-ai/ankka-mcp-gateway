@@ -1165,6 +1165,28 @@ describe('individual connector removal', () => {
     expect(screen.getByText('Connector removed from your gateway. Its upstream service and data are unchanged.')).toBeVisible()
   })
 
+  it('offers confirmed removal instead of sign-in when Cloudflare cannot find the server', async () => {
+    const user = userEvent.setup()
+    const { api, setSources } = removalApi()
+    setSources({ sources: [{ ...draft, authMode: 'oauth', status: 'installed' }] })
+    api.checkSourceConnection = vi.fn<GatewayAdminApi['checkSourceConnection']>().mockResolvedValue({
+      schemaVersion: 1, sourceId: draft.id, state: 'unknown', reason: 'source_missing', checkedAt: null,
+    })
+    render(<GatewayProvider api={api}><SourcesPage /></GatewayProvider>)
+    expect(await screen.findByText('Missing in Cloudflare')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: draft.label }))
+    expect(screen.getByText(/add the connector again and review/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Reconnect|Sign in again|Switch to service token|Edit tools|Save details/ })).not.toBeInTheDocument()
+    const allowed = within(screen.getByRole('region', { name: `${draft.label} allowed tools` }))
+    for (const name of draft.enabledTools) expect(allowed.getByText(name)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Remove connector' }))
+    expect(api.removeSource).not.toHaveBeenCalled()
+    expect(screen.getByText(/Removal clears the saved settings and Team assignments/)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Remove connector' }))
+    expect(api.removeSource).toHaveBeenCalledExactlyOnceWith(sources.revision, draft.id)
+    expect(await screen.findByText('No connectors yet')).toBeVisible()
+  })
+
   it('opens saved removal progress on a fresh page and resumes it', async () => {
     const user = userEvent.setup()
     const { api, setSources } = removalApi()

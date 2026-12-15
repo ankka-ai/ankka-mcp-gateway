@@ -614,6 +614,20 @@ describe('TeamPage', () => {
     expect(client.prepareTeamAction).not.toHaveBeenCalled()
   })
 
+  it('shows saved assignments read-only and links to Connectors when a server is missing', async () => {
+    const client = renderTeam(api({ getTeam: vi.fn(async () => ({
+      ...team, editingEnabled: false, editingDisabledReason: 'source_missing' as const,
+      members: [{ email: 'admin@example.com', sourceIds: [sourceId] }],
+    })) }))
+    expect(await screen.findByRole('link', { name: 'Connectors' })).toHaveAttribute('href', '/sources')
+    expect(screen.getByText(/Team is read-only because a connector is missing in Cloudflare/)).toBeVisible()
+    const access = accessCheckbox(screen.getByRole('group', { name: 'admin@example.com' }), /Company knowledge/)
+    expect(access).toBeChecked()
+    expect(access).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(client.prepareTeamAction).not.toHaveBeenCalled()
+  })
+
   it('keeps the real release-review capability disabled and never prepares a write', async () => {
     const user = userEvent.setup()
     const client = renderTeam(api({ getTeam: vi.fn(async () => ({ ...team, editingEnabled: false, editingDisabledReason: 'release_review_required' as const })) }))

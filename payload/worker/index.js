@@ -4190,7 +4190,8 @@ function normalizedPortalMappings(value) {
   for (const mapping of servers) {
     if (!isRecord(mapping)) return null;
     const serverId = safeProviderId(mapping.server_id ?? mapping.id);
-    if (!serverId || !isBoolean(mapping.default_disabled) || !isBoolean(mapping.on_behalf) ||
+    if (!serverId || (mapping.id !== undefined && mapping.id !== serverId) ||
+        !isBoolean(mapping.default_disabled) || !isBoolean(mapping.on_behalf) ||
         !Array.isArray(mapping.updated_tools) ||
         (Object.hasOwn(mapping, 'updated_prompts') &&
           (!Array.isArray(mapping.updated_prompts) || mapping.updated_prompts.length !== 0))) return null;
@@ -4315,13 +4316,32 @@ function portalExact(value, control, mappings, requiredServerId = null) {
   return canonicalJson(observed) === canonicalJson(expected);
 }
 
+// Attaching one server must not restore tools omitted from another, even when
+// that server's catalogue is stale. Take only the names from the live subset.
+// portalExact still checks every server, mode and override against saved data.
+function sourceAttachMappings(value, mappings, serverId) {
+  const observed = normalizedPortalMappings(value);
+  if (!observed) return null;
+  return mappings.map((mapping) => {
+    if (mapping.server_id === serverId) return mapping;
+    const previous = observed.find((entry) => entry.server_id === mapping.server_id);
+    if (!previous) return mapping;
+    const enabled = new Set(previous.updated_tools.map((tool) => tool.name));
+    return { ...mapping, updated_tools: mapping.updated_tools.filter((tool) => enabled.has(tool.name)) };
+  });
+}
+
 // Team and connection operations do not write tool mappings. A missing tool
 // reduces exposure and must not prevent these operations, even during an
 // upstream outage. Still reject extra tools, changed metadata, routing or
 // ownership. Writes use the stricter catalogue comparison above.
-function portalWithinToolApproval(value, control, mappings) {
+function portalWithinToolApproval(value, control, mappings, requiredServerId = null) {
   const observed = normalizedPortalMappings(value);
-  if (!portalStaticMatches(value, control) || !observed || observed.length !== mappings.length) return false;
+  if (!portalStaticMatches(value, control) || !observed) return false;
+  // An unrelated connector may have been deleted in Cloudflare. Its absence
+  // cannot expose a tool on the server being checked or reconnected.
+  if (requiredServerId === null ? observed.length !== mappings.length :
+    !observed.some((mapping) => mapping.server_id === requiredServerId)) return false;
   return observed.every((mapping) => {
     const expected = mappings.find((entry) => entry.server_id === mapping.server_id);
     if (!expected || mapping.default_disabled !== expected.default_disabled || mapping.on_behalf !== expected.on_behalf) return false;
@@ -4586,14 +4606,15 @@ async function processSourceAction(request, env, storage, nowMs = Date.now()) {
   if (live.status !== 'ok' || !portalStaticMatches(live.result, refreshed.control)) {
     return failSourceAction(storage, action, 'portal_drift', false, providerDetail('portal', 'read', live));
   }
-  if (!portalExact(live.result, refreshed.control, mappings)) {
+  const attaching = action.resources[0].provider.id;
+  const nextMappings = sourceAttachMappings(live.result, mappings, attaching);
+  if (!nextMappings) return failSourceAction(storage, action, 'portal_drift');
+  if (!portalExact(live.result, refreshed.control, nextMappings, attaching)) {
     if (action.portalUpdate && action.portalUpdate.desiredHash !== desiredHash) {
       return failSourceAction(storage, action, 'source_action_drift');
     }
-    const baselineMappings = portalServerMappings(
-      refreshed.control, refreshed.sources, { ...action, resources: [] },
-    );
-    if (!baselineMappings || !portalExact(live.result, refreshed.control, baselineMappings)) {
+    const baselineMappings = nextMappings.filter((entry) => entry.server_id !== attaching);
+    if (!portalExact(live.result, refreshed.control, baselineMappings)) {
       return failSourceAction(storage, action, 'portal_drift');
     }
     if (Date.now() >= action.expiresAt) return failSourceAction(storage, action, 'source_action_recovery_required');
@@ -4627,7 +4648,7 @@ async function processSourceAction(request, env, storage, nowMs = Date.now()) {
       // The guide uses `id` while the API schema requires `server_id`.
       // Send both with one identity; keep retained desired hashes unchanged.
       method: 'PUT', body: canonicalJson({ ...portalBody,
-        servers: availablePortalMappings(live.result, mappings).map((mapping) => ({ ...mapping, id: mapping.server_id })),
+        servers: nextMappings.map((mapping) => ({ ...mapping, id: mapping.server_id })),
       }),
     });
     if (updated.status !== 'ok') {
@@ -4641,7 +4662,7 @@ async function processSourceAction(request, env, storage, nowMs = Date.now()) {
     });
     if (!action) return actionRecovery('source_action_state_unavailable');
     live = await providerCall(portalPath, parsed.claim.cloudflareAccessToken);
-    if (live.status !== 'ok' || !portalExact(live.result, refreshed.control, mappings)) {
+    if (live.status !== 'ok' || !portalExact(live.result, refreshed.control, nextMappings, attaching)) {
       return failSourceAction(
         storage, action, 'source_action_recovery_required', false, providerDetail('portal', 'verify', live),
       );
@@ -5074,9 +5095,8 @@ async function checkInstalledSourceConnection(storage, env, sourceId, actorEmail
     if (credentialTarget) result.credentialTarget = credentialTarget;
     return fixedJson(200, result);
   };
-  // An administrator's successful sync cannot prove another user's OAuth session.
-  if (source.onBehalfOfUser) return view('user_managed');
   const token = managementCredential(env);
+  if (source.onBehalfOfUser && !token) return view('user_managed');
   if (!token) return view('unknown', 'management_credential_required');
   if (await sourceConnectionLifecycleBlocks(storage, sources, sourceId, Date.now())) {
     return view('unknown', 'lifecycle_pending');
@@ -5097,15 +5117,18 @@ async function checkInstalledSourceConnection(storage, env, sourceId, actorEmail
   const path = `/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/servers/${encodeURIComponent(serverId)}`;
   const server = await providerCall(path, token, { signal });
   if (server.status === 'auth') return view('unknown', 'management_credential_required');
+  if (server.status === 'absent' && desired?.key === serverId) return view('unknown', 'source_missing');
   if (server.status !== 'ok') return view('unknown', 'check_failed');
   if (!desired || !mcpMatches(server.result, desired) || desired.key !== serverId) return view('unknown', 'configuration_changed');
+  // Check the registration, but never sync on behalf of an individual user.
+  if (source.onBehalfOfUser) return view('user_managed');
   // Sync can discover new tools. Only proceed with the receipt-owned Portal's
   // approved, default-disabled mappings, so discovery cannot enable any of them.
   const mappings = installedPortalMappings(control, sources);
   const portal = await providerCall(`/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/portals/${encodeURIComponent(control.portal.id)}`, token, { signal });
   if (portal.status === 'auth') return view('unknown', 'management_credential_required');
   if (portal.status !== 'ok') return view('unknown', 'check_failed');
-  if (!mappings || !portalWithinToolApproval(portal.result, control, mappings)) return view('unknown', 'configuration_changed');
+  if (!mappings || !portalWithinToolApproval(portal.result, control, mappings, serverId)) return view('unknown', 'configuration_changed');
   const serviceToken = source.authMode === ACCESS_SERVICE_MODE;
   if (source.authMode === 'oauth') {
     reconnectUrl = `https://dash.cloudflare.com/${encodeURIComponent(control.accountId)}` +
@@ -6189,7 +6212,7 @@ async function installedSourceOauthContext(storage, env, input) {
   const mappings = installedPortalMappings(control, sources);
   const portal = await providerCall(`/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/portals/${encodeURIComponent(control.portal.id)}`, token, { signal });
   if (portal.status !== 'ok') sourceOauthFailure();
-  if (!mappings || !portalWithinToolApproval(portal.result, control, mappings)) sourceOauthFailure();
+  if (!mappings || !portalWithinToolApproval(portal.result, control, mappings, serverId)) sourceOauthFailure();
   // Cloudflare's summary is non-secret. Keep a previously selected scope set
   // when available, instead of requesting every newly advertised permission.
   const scope = server.result.auth_config_summary?.registration_info?.scope;
@@ -7926,11 +7949,16 @@ async function finishSourceRemoval(storage, env, source, control, sources, initi
     members: team.members.map((member) => ({ ...member, sourceIds: member.sourceIds.filter((id) => id !== source.id) })),
     sourceBaselines: team.sourceBaselines.filter((id) => id !== source.id),
   };
-  // Removal was refused while this source carried an agent policy; an agent
-  // that listed it, disabled or not, just stops listing it.
+  // A deleted application may have taken its agent policy with it. Retain
+  // every other receipt, including the separate Portal policy.
   if (team.agents) {
-    nextTeamRecord.agents = team.agents.map((agent) => agent.sourceIds
-      ? { ...agent, sourceIds: agent.sourceIds.filter((id) => id !== source.id) } : agent);
+    nextTeamRecord.agentPolicies = team.agentPolicies.filter((record) => record.sourceId !== source.id);
+    nextTeamRecord.agents = team.agents.map((agent) => {
+      const next = { ...agent };
+      if (agent.sourceIds) next.sourceIds = agent.sourceIds.filter((id) => id !== source.id);
+      if (agent.tools) next.tools = agent.tools.filter((tool) => tool.sourceId !== source.id);
+      return next;
+    });
   }
   if (team.teams) {
     nextTeamRecord.teams = team.teams.map((entry) => ({
@@ -7993,11 +8021,7 @@ async function removeManagedSource(storage, env, input) {
   if (actions.actions.some((action) => action.sourceId === source.id && action.bigquerySetupStarted)) {
     return sourceRemovalRefusal('source_removal_managed_bigquery');
   }
-  // Removal deletes only the application's receipt policy. An agent policy on
-  // it leaves first, through Team, where its record is kept.
-  if ((await readTeamState(storage, env))?.agentPolicies?.some((record) => record.sourceId === source.id)) {
-    return sourceRemovalRefusal('source_removal_agents_assigned');
-  }
+  const agentPolicy = (await readTeamState(storage, env))?.agentPolicies?.find((record) => record.sourceId === source.id);
   const token = managementCredential(env);
   if (!token) return sourceRemovalRefusal('source_removal_credential_required');
   const environment = parseManagementEnvironment(env);
@@ -8020,12 +8044,43 @@ async function removeManagedSource(storage, env, input) {
   const portalPath = `/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/portals/${encodeURIComponent(control.portal.id)}`;
   const signal = AbortSignal.timeout(30_000);
   const readPortal = () => providerCall(portalPath, token, { signal });
-  const expectedPortal = (result) => portalExact(result, control, removal?.step > 0 ? after : before) ||
-    (removal?.step === 0 && removal.pending && portalExact(result, control, after));
+  // A connection-paused draft has never been attached. Cleaning it up
+  // leaves the Portal untouched, including other connectors' omitted tools.
+  const matchesAfter = (result) => paused ? portalWithinToolApproval(result, control, after) : portalExact(result, control, after);
+  const expectedPortal = (result) => paused || removal?.step > 0 ? matchesAfter(result) :
+    portalExact(result, control, before) || (removal?.step === 0 && removal.pending && matchesAfter(result));
+  const initialSource = root.receipt.resources.some((resource) => resource.kind === 'mcp_server' &&
+    resource.provider.id === ownership.resources[0].provider.id);
   try {
     const portal = await readPortal();
-    if (portal.status !== 'ok' || !expectedPortal(portal.result) ||
+    // A dashboard deletion can remove the mapping, server and Access app
+    // together. Never turn a missing mapping into permission to delete a live
+    // resource. This path can only forget confirmed absences, with no provider
+    // writes and no in-flight removal to block other work on a failed read.
+    const detached = !removal && source.status === 'installed' && after.length === before.length - 1 &&
+      portal.status === 'ok' && portalWithinToolApproval(portal.result, control, after);
+    if (agentPolicy && !detached) return sourceRemovalRefusal('source_removal_agents_assigned');
+    if (portal.status !== 'ok' || (!detached && !expectedPortal(portal.result)) ||
         !await teardownServersUnshared(root, scoped, token, signal)) return sourceRemovalRefusal('source_removal_ownership_conflict');
+    if (detached) {
+      for (const resource of resources) {
+        if (await teardownResourceRead(root, resource, scoped, token, true, signal) !== 'absent') {
+          return sourceRemovalRefusal('source_removal_ownership_conflict');
+        }
+      }
+      if (agentPolicy) {
+        const path = `/accounts/${encodeURIComponent(control.accountId)}/access/apps/${encodeURIComponent(agentPolicy.applicationId)}/policies/${encodeURIComponent(agentPolicy.policyId)}`;
+        if ((await providerCall(path, token, { signal })).status !== 'absent') return sourceRemovalRefusal('source_removal_agents_assigned');
+      }
+      const current = await readPortal();
+      if (current.status !== 'ok' || !portalWithinToolApproval(current.result, control, after) ||
+          await teardownResourceRead(root, resources[0], scoped, token, true, signal) !== 'absent') {
+        return sourceRemovalRefusal('source_removal_ownership_conflict');
+      }
+      if (!await armSourceCompatibility(storage, env)) return sourceRemovalRefusal('source_removal_unavailable');
+      const result = await finishSourceRemoval(storage, env, source, control, sources, initialSource);
+      return result ? fixedJson(200, result) : sourceRemovalRefusal('source_removal_unavailable');
+    }
     // Check all resources and dependencies before changing the Portal. A
     // completed prefix must stay absent; a replacement is never ours to erase.
     for (let index = 0; index < resources.length; index++) {
@@ -8049,7 +8104,7 @@ async function removeManagedSource(storage, env, input) {
     if (removal.step === 0) {
       const current = await readPortal();
       if (current.status !== 'ok' || !expectedPortal(current.result)) return sourceRemovalRefusal('source_removal_ownership_conflict');
-      if (!portalExact(current.result, control, after)) {
+      if (!matchesAfter(current.result)) {
         await progress(0, true);
         const written = await providerCall(portalPath, token, { method: 'PUT', signal, body: canonicalJson({
           name: control.portal.name, hostname: control.portal.hostname, description: control.portal.marker,
@@ -8058,7 +8113,7 @@ async function removeManagedSource(storage, env, input) {
         }) });
         if (written.status !== 'ok') return sourceRemovalRefusal('source_removal_recovery_required');
         const verified = await readPortal();
-        if (verified.status !== 'ok' || !portalExact(verified.result, control, after)) {
+        if (verified.status !== 'ok' || !matchesAfter(verified.result)) {
           return sourceRemovalRefusal('source_removal_recovery_required');
         }
       }
@@ -8067,7 +8122,7 @@ async function removeManagedSource(storage, env, input) {
     for (let index = removal.step - 1; index < resources.length; index++) {
       const resource = resources[index];
       const current = await readPortal();
-      if (current.status !== 'ok' || !portalExact(current.result, control, after)) return sourceRemovalRefusal('source_removal_ownership_conflict');
+      if (current.status !== 'ok' || !matchesAfter(current.result)) return sourceRemovalRefusal('source_removal_ownership_conflict');
       const state = await teardownResourceRead(root, resource, scoped, token, true, signal);
       if (state !== 'absent') {
         if (state !== 'present' || !await teardownApplicationChildrenMatch(root, resource, scoped, token, signal) ||
@@ -8091,9 +8146,7 @@ async function removeManagedSource(storage, env, input) {
       }
     }
     const finalPortal = await readPortal();
-    if (finalPortal.status !== 'ok' || !portalExact(finalPortal.result, control, after)) return sourceRemovalRefusal('source_removal_recovery_required');
-    const initialSource = root.receipt.resources.some((resource) => resource.kind === 'mcp_server' &&
-      resource.provider.id === ownership.resources[0].provider.id);
+    if (finalPortal.status !== 'ok' || !matchesAfter(finalPortal.result)) return sourceRemovalRefusal('source_removal_recovery_required');
     const result = await finishSourceRemoval(storage, env, source, control, sources, initialSource);
     return result ? fixedJson(200, result) : sourceRemovalRefusal('source_removal_recovery_required');
   } catch { return sourceRemovalRefusal('source_removal_recovery_required'); }
@@ -10193,7 +10246,12 @@ async function teamSnapshot(storage, env, diagnostic) {
       Promise.all((teams ?? []).map((team) => team.accessGroupId
         ? readOwnedTeamGroup(context, token, team).catch(() => null) : null)),
     ]);
-    if (!audiences) return null;
+    if (!audiences) {
+      // Keep the saved assignments available for review before removal.
+      // Never import a partial roster or report it as live.
+      if (diagnostic.reason !== 'source_missing') return null;
+      return teamSnapshotView(storage, env, state, sources, 'source_missing');
+    }
     const audienceOf = (policy) => audiences.get(policy.policyId);
     const portal = plan.policies.find((policy) => policy.kind === 'portal');
     const emails = audienceOf(portal).emails;
@@ -10267,13 +10325,18 @@ async function teamSnapshot(storage, env, diagnostic) {
       await storage.put(TEAM_KEY, state);
     }
   }
+  const disabled = blocked ? 'lifecycle_action_pending' : configured ? null : 'management_credential_missing';
+  return teamSnapshotView(storage, env, { ...state, members }, sources, disabled, observedAt, agentDrift);
+}
+
+async function teamSnapshotView(storage, env, state, sources, editingDisabledReason, observedAt = null, agentDrift = null) {
   const pendingRequest = state.pendingAction && !['succeeded', 'failed'].includes(state.pendingAction.status)
     ? state.pendingAction.request : null;
   const agentUsage = safeAgentUsage(await storage.get(AGENT_USAGE_KEY));
   const agentSlugs = agentSourceSlugs(sources.sources);
   const agentEntrance = safeAgentEntrance(await storage.get(AGENT_ENTRANCE_KEY));
   const proposedTeams = pendingRequest && Object.hasOwn(pendingRequest, 'teams') ? pendingRequest.teams : null;
-  return { schemaVersion: 1, revision: state.revision, members, adminEmails: admins,
+  return { schemaVersion: 1, revision: state.revision, members: state.members, adminEmails: accessConfiguration(env).emails,
     observedAt,
     dashboardAccessAvailable: (await dashboardTarget(env)) !== null,
     sources: sources.sources.map((source) => {
@@ -10293,10 +10356,9 @@ async function teamSnapshot(storage, env, diagnostic) {
     proposedMembers: pendingRequest ? pendingRequest.members : null,
     proposedTeams,
     proposedAgents: pendingRequest && Object.hasOwn(pendingRequest, 'agents') ? pendingRequest.agents : null,
-    managementCredentialConfigured: configured,
+    managementCredentialConfigured: managementCredential(env) !== null,
     managementCredentialChoice: await managementCredentialChoice(storage),
-    editingEnabled: configured && !blocked,
-    editingDisabledReason: blocked ? 'lifecycle_action_pending' : configured ? null : 'management_credential_missing' };
+    editingEnabled: editingDisabledReason === null, editingDisabledReason };
 }
 
 function planGatewayTeamAccess(value, context) {
@@ -10460,7 +10522,19 @@ async function verifyTeamPolicies(context, plan, token, journal = [], onlyPolicy
   if (!credentialValid) return fail('team_management_token_unavailable');
   if (!teamProviderOk(context, applications) || !Array.isArray(applications.result)) return fail('team_applications_unavailable');
   if (!teamProviderOk(context, portal)) return fail('team_portal_unavailable');
-  if (!portalWithinToolApproval(portal.result, context.control, context.authority.portalMappings)) return fail('team_portal_changed');
+  const mappings = context.authority.portalMappings;
+  if (!portalWithinToolApproval(portal.result, context.control, mappings)) {
+    if (readAudience) {
+      const live = normalizedPortalMappings(portal.result);
+      const missing = live && mappings.find((mapping) => !live.some((entry) => entry.server_id === mapping.server_id));
+      if (missing && portalWithinToolApproval(portal.result, context.control, mappings.filter((entry) => entry !== missing))) {
+        const server = await providerCall(`/accounts/${account}/access/ai-controls/mcp/servers/${encodeURIComponent(missing.server_id)}`,
+          token, { signal: context.signal });
+        if (server.status === 'absent') return fail('source_missing');
+      }
+    }
+    return fail('team_portal_changed');
+  }
   const readPolicy = async (policy) => {
     if (policy.kind === 'dashboard') {
       const live = await readDashboardPolicy(context.environment, policy, token, context.signal);

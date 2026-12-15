@@ -142,7 +142,8 @@ export function createGatewayWebMcpTools(api: GatewayAdminApi, installationEnabl
         },
         team: {
           editingEnabled: team.editingEnabled, editingDisabledReason: team.editingDisabledReason,
-          management: team.editingEnabled ? 'customer_gateway' : 'cloudflare_dashboard', revision: team.revision, pendingAction: team.pendingAction,
+          management: team.editingEnabled || team.editingDisabledReason === 'source_missing' ? 'customer_gateway' : 'cloudflare_dashboard',
+          revision: team.revision, pendingAction: team.pendingAction,
         },
         runtimeActions: { authorization: 'fresh_cloudflare_oauth', statusTool: 'get_gateway_runtime_action' },
         sourceAuthenticationManagement: { available: false, reason: 'not_supported_by_gateway_api' },

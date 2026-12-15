@@ -4428,6 +4428,18 @@ for (const missing of [false, true]) test(`paused-source cleanup survives a coll
   assert.equal((await resumeInstallation(gateway, installed)).status, 409);
 }));
 
+test('a replacement awaiting sign-in can be removed without rewriting a stale connector', () => signInFixture(async (gateway) => {
+  const { server, portal } = gateway.provider.state;
+  server.authentication_status = 'stale';
+  portal.servers[0].updated_tools.pop();
+  serveSyncedPortalCatalogue(gateway);
+  const before = structuredClone(portal);
+  const installed = await installSignInSource(gateway);
+  const removed = await removeSource(gateway, installed.source.id);
+  assert.equal(removed.status, 200, await removed.clone().text());
+  assert.deepEqual(gateway.provider.state.portal, before);
+}));
+
 test('paused-source removal resumes without replaying a delete and blocks installation resumption', () => signInFixture(async (gateway) => {
   const installed = await installSignInSource(gateway);
   let intercepted = false;
@@ -4521,6 +4533,96 @@ test('individual source removal preserves other source mappings and allows reins
   assert.equal((await gateway.apply(newInstall, {}, null)).status, 200);
   assert.equal((await gateway.view()).members.every((member) => member.sourceIds.length === 0), true);
 }));
+
+function deleteInCloudflare(gateway, installed) {
+  const state = gateway.provider.state;
+  const application = installed.ownership.resources[1].provider.id;
+  state.portal.servers = state.portal.servers.filter((mapping) => mapping.server_id !== installed.serverId);
+  state.servers.delete(installed.serverId);
+  state.apps.delete(application);
+  state.policies.delete(application);
+}
+
+test('a Cloudflare deletion leaves saved access visible until confirmed removal and does not block unrelated checks', () => fixture(async (gateway) => {
+  const installed = await installAdditionalSource(gateway);
+  const sourceId = installed.source.id;
+  const before = await gateway.view();
+  const other = before.sources.find((entry) => entry.id !== sourceId);
+  const tools = [{ sourceId, name: 'company_lookup' }, { sourceId: other.id, name: other.enabledTools[0] }];
+  const saved = await savedTeam(gateway, before, {
+    members: before.members.map((member) => ({ ...member, sourceIds: [other.id, sourceId] })),
+    agents: [agent({ sourceIds: [other.id, sourceId], tools })],
+  });
+  const stored = gateway.managementStorage.snapshot(TEAM_KEY);
+  deleteInCloudflare(gateway, installed);
+  const { server, portal } = gateway.provider.state;
+  portal.servers[0].updated_tools.pop();
+  server.authentication_status = 'stale';
+  serveSyncedPortalCatalogue(gateway);
+  const baseline = gateway.provider.requests.length;
+  const missing = await (await gateway.api(connectionPath(sourceId), { method: 'POST' })).json();
+  assert.deepEqual(missing, { schemaVersion: 1, sourceId, state: 'unknown', reason: 'source_missing', checkedAt: null });
+  const snapshot = await gateway.view();
+  assert.equal(snapshot.editingDisabledReason, 'source_missing');
+  assert.equal(snapshot.editingEnabled, false);
+  assert.equal(snapshot.observedAt, null);
+  assert.deepEqual(snapshot.members, saved.members);
+  assert.deepEqual(snapshot.agents, saved.agents);
+  assert.deepEqual(gateway.managementStorage.snapshot(TEAM_KEY), stored);
+  const assigned = stored.agentPolicies.find((record) => record.sourceId === sourceId);
+  gateway.provider.hook(({ record }) => record.pathname === `${ACCOUNT_APP_POLICIES(assigned.applicationId)}/${assigned.policyId}`
+    ? envelope(null, 403) : undefined);
+  await refused(await removeSource(gateway, sourceId), 409, 'source_removal_agents_assigned');
+  assert.deepEqual(gateway.managementStorage.snapshot(TEAM_KEY), stored);
+  assertNoMutation(gateway.provider, baseline);
+  serveSyncedPortalCatalogue(gateway);
+  server.authentication_status = 'not_required';
+  const check = await (await gateway.api(connectionPath(other.id), { method: 'POST' })).json();
+  assert.equal(check.state, 'connected');
+  server.authentication_status = 'stale';
+  const removing = gateway.provider.requests.length;
+  const result = await removeSource(gateway, sourceId);
+  assert.equal(result.status, 200, await result.clone().text());
+  gateway.reloadManagement();
+  const after = await gateway.view();
+  assert.equal(after.editingEnabled, true);
+  assert.ok(after.observedAt);
+  assert.deepEqual(after.agents[0].tools, [tools[1]]);
+  assert.deepEqual(after.agents[0].appliedSourceIds, [other.id]);
+  assert.ok(after.members.every((member) => !member.sourceIds.includes(sourceId)));
+  assertNoMutation(gateway.provider, removing);
+  const fresh = await installAdditionalSource(gateway);
+  assert.deepEqual((await gateway.view()).agents[0].appliedSourceIds, [other.id]);
+  assert.ok((await gateway.view()).members.every((member) => !member.sourceIds.includes(fresh.source.id)));
+}));
+
+for (const fault of ['server', 'application', 'policy', 'uncertain', 'reappeared', 'unapproved tool']) {
+  test(`a missing Portal entry cannot authorize removal with ${fault}`, () => fixture(async (gateway) => {
+    const installed = await installAdditionalSource(gateway);
+    const state = gateway.provider.state;
+    const appId = installed.ownership.resources[1].provider.id;
+    const server = state.servers.get(installed.serverId);
+    const application = state.apps.get(appId);
+    const policies = state.policies.get(appId);
+    deleteInCloudflare(gateway, installed);
+    if (fault === 'server') state.servers.set(server.id, server);
+    if (fault === 'application') state.apps.set(appId, application);
+    if (fault === 'policy') state.policies.set(appId, policies);
+    if (fault === 'unapproved tool') state.portal.servers[0].updated_tools.push({ name: 'extra', enabled: true });
+    let reads = 0;
+    gateway.provider.hook(({ record }) => {
+      if (record.pathname !== `${SERVERS_PATH}/${installed.serverId}`) return undefined;
+      if (fault === 'uncertain') return envelope(null, 503);
+      if (fault === 'reappeared' && ++reads === 2) return envelope(server);
+    });
+    const baseline = gateway.provider.requests.length;
+    const saved = gateway.managementStorage.snapshot(CONTROL_KEY);
+    await refused(await removeSource(gateway, installed.source.id), 409, 'source_removal_ownership_conflict');
+    assertNoMutation(gateway.provider, baseline);
+    assert.deepEqual(gateway.managementStorage.snapshot(CONTROL_KEY), saved);
+    assert.equal(gateway.managementStorage.snapshot(SOURCE_REMOVAL_KEY), undefined);
+  }));
+}
 
 test('individual source removal deletes an unstarted draft without a management token or provider write', async () => fixture(async (gateway) => {
   const prepared = await prepareNewSource(gateway);
@@ -7016,6 +7118,43 @@ test('catalogue removals and outages do not block Team or connection checks or c
   assert.deepEqual(gateway.managementStorage.snapshot(CONTROL_KEY), ownership);
   assert.deepEqual(gateway.provider.state.portal, portal);
 }));
+
+for (const stale of [false, true]) test(`adding a source preserves a smaller approved mapping on another server (stale: ${stale})`, () => fixture(async (gateway) => {
+  await gateway.view();
+  const original = gateway.managementStorage.snapshot(SOURCES_KEY).sources[0];
+  const server = gateway.provider.state.server;
+  const mapping = portalMapping(gateway, server.id);
+  const omitted = mapping.updated_tools.pop();
+  if (stale) {
+    server.authentication_status = 'stale';
+    server.tools = server.tools.filter(tool => tool.name !== omitted.name);
+  }
+  serveSyncedPortalCatalogue(gateway);
+  const installed = await installAdditionalSource(gateway);
+  assert.deepEqual(portalMapping(gateway, server.id), mapping);
+  assert.deepEqual(portalMapping(gateway, installed.serverId).updated_tools, [{ name: 'company_lookup', enabled: true }]);
+  assert.deepEqual(gateway.managementStorage.snapshot(SOURCES_KEY).sources.find(source => source.id === original.id), original);
+}));
+
+for (const drift of ['changed alias', 'extra tool', 'partial new selection']) {
+  test(`adding a source refuses Portal drift despite a smaller unrelated mapping: ${drift}`, () => signInFixture(async (gateway) => {
+    const installed = await installSignInSource(gateway, { enabledTools: ['records_export', 'records_search'] });
+    const offered = drift === 'partial new selection' ? [{ name: 'records_export' }] : REAL_TOOLS;
+    connectSignInSource(gateway, installed.serverId, offered, { error: null });
+    const mapping = portalMapping(gateway, gateway.provider.state.server.id);
+    mapping.updated_tools.pop();
+    if (drift === 'changed alias') mapping.updated_tools[0].alias = 'unexpected_alias';
+    if (drift === 'extra tool') mapping.updated_tools.push({ name: 'unapproved_tool', enabled: true });
+    if (drift === 'partial new selection') gateway.provider.state.portal.servers.push({
+      server_id: installed.serverId, default_disabled: true, on_behalf: false,
+      updated_tools: [{ name: 'records_export', enabled: true }],
+    });
+    serveSyncedPortalCatalogue(gateway);
+    const baseline = gateway.provider.requests.length;
+    await refused(await resumeInstallation(gateway, installed), 409, 'portal_drift');
+    assertNoMutation(gateway.provider, baseline);
+  }));
+}
 
 for (const removeAll of [false, true]) test(`catalogue removals are omitted from later Portal writes without enabling replacements or forgetting approval (all: ${removeAll})`, async () => fixture(async (gateway) => {
   await gateway.view();

@@ -102,6 +102,7 @@ export function useSourceConnections(sourceIds: string, check?: (sourceId: strin
 }
 
 export function connectionLabel(result?: ConnectionCheck) {
+  if (result?.reason === 'source_missing') return 'Missing in Cloudflare'
   switch (result?.state) {
     case 'waiting': return 'Waiting'
     case 'checking': return 'Checking…'
@@ -117,7 +118,7 @@ export function connectionLabel(result?: ConnectionCheck) {
 
 export function ConnectionStatus({ result, label, onReconnect, disabled }: { result: ConnectionCheck | undefined; label: string; onReconnect?: (() => void) | undefined; disabled?: boolean }) {
   const color = result?.state === 'connected' ? 'bg-success/10 text-success-strong'
-    : ['authorization_required', 'service_auth_required', 'forbidden', 'unavailable'].includes(result?.state ?? '') ? 'bg-warning/10 text-warning-strong'
+    : result?.reason === 'source_missing' || ['authorization_required', 'service_auth_required', 'forbidden', 'unavailable'].includes(result?.state ?? '') ? 'bg-warning/10 text-warning-strong'
       : 'bg-kumo-tint text-kumo-subtle'
   return <div className="flex flex-wrap items-center gap-2">
     <span role="status" className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${color}`}>{connectionLabel(result)}</span>
@@ -129,6 +130,9 @@ export function ConnectionStatus({ result, label, onReconnect, disabled }: { res
 }
 
 export function ConnectionDetails({ result }: { result: ConnectionCheck | undefined }) {
+  if (result?.reason === 'source_missing') return <p className="mt-3 text-xs leading-5 text-warning-strong">
+    Cloudflare couldn’t find this MCP server. Your gateway still has the connector’s settings and Team assignments.
+  </p>
   const message = result?.state === 'connected' ? 'Cloudflare successfully connected to this server. Individual tool calls can still require additional permissions.'
     : result?.state === 'authorization_required' ? result.reconnectUrl
       ? 'Choose Reconnect to sign in again. The reconnect dialog also has an Open in Cloudflare link for manual setup. Keep Require user auth off for this shared connection.'

@@ -5,7 +5,31 @@ Review the named source and confirm. Removal stops your team's access through
 this gateway, detaches the source from its Portal, and deletes the source's
 owned MCP server registration, Access policy and Access application. Your
 upstream service and its data are unchanged. Adding it again creates a new
-installation with nobody assigned; old Team assignments do not return.
+installation. Your previous assignments do not return. Existing grants for
+all current and future connectors still apply.
+
+## If someone deleted the server in Cloudflare
+
+The gateway keeps your saved approvals and assignments until you confirm
+removal. A check of the recorded server that returns HTTP 404 shows **Missing
+in Cloudflare**. Other connectors can still run their own connection checks
+and reconnect. When that server is also missing from the Portal and the
+remaining mappings are within their approvals, Team shows the saved roster
+read-only. Review the assignments and tool list before removing the connector.
+
+Choose **Remove connector** on the missing row. If Cloudflare already
+detached the server, the gateway checks that the server, its Access application
+and policies, including any agent policy, are gone. It checks for use by other
+Portals and checks the Portal and server again before clearing the saved
+entry. This recovery makes no Cloudflare writes. A remaining resource, an
+unconfirmed read or an unexpected mapping stops recovery. Do not delete more
+resources to try to bypass that check.
+
+To restore the connector, add it again, complete any provider sign-in and
+review the tools and Team access. Adding a connector preserves the other
+connectors’ current approved selections even if their catalogues are stale.
+
+## Drafts and unfinished installations
 
 An unfinished source paused at **Connect your source**, **Sync source tools**,
 or tool selection also offers **Remove source** in its installation details.

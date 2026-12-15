@@ -76,7 +76,7 @@ export const sourceConnectionSchema = v.strictObject({
   schemaVersion: v.literal(1),
   sourceId: v.string(),
   state: v.picklist(['connected', 'authorization_required', 'service_auth_required', 'forbidden', 'unavailable', 'unknown', 'user_managed']),
-  reason: v.nullable(v.picklist(['management_credential_required', 'lifecycle_pending', 'configuration_changed', 'check_failed', 'check_pending'])),
+  reason: v.nullable(v.picklist(['management_credential_required', 'lifecycle_pending', 'configuration_changed', 'source_missing', 'check_failed', 'check_pending'])),
   checkedAt: v.nullable(v.pipe(v.string(), v.isoTimestamp())),
   reconnectUrl: v.optional(cloudflareSourceUrlSchema),
   credentialTarget: v.optional(credentialTargetSchema),
@@ -405,7 +405,7 @@ const teamSchema = v.strictObject({
   revision: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(Number.MAX_SAFE_INTEGER - 1)),
   editingEnabled: v.boolean(),
   editingDisabledReason: v.nullable(v.picklist([
-    'managed_in_cloudflare', 'release_review_required', 'lifecycle_action_pending', 'management_credential_missing',
+    'managed_in_cloudflare', 'release_review_required', 'lifecycle_action_pending', 'management_credential_missing', 'source_missing',
   ])),
   managementCredentialConfigured: v.boolean(),
   // What setup recorded at its token step, as a fixed word: null for a gateway that was never asked. Never the token.
