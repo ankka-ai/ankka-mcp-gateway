@@ -2945,6 +2945,10 @@ test('the real tool list is offered in fixed states, with one provider read and 
   await failing(providerError(503), 502, 'source_catalogue_unavailable');
   await failing(providerError(404), 502, 'source_catalogue_unavailable');
   await failing(() => envelope({ ...server, id: 'another-server' }), 502, 'source_catalogue_unavailable');
+  for (const overflow of ['1e400', '-1e400']) {
+    await failing(() => new Response(`{"success":true,"result":${JSON.stringify(server)},"extra":{"values":[${overflow}]}}`,
+      { headers: { 'content-type': 'application/json' } }), 502, 'source_catalogue_unavailable');
+  }
   await failing(() => { throw new Error('synthetic-private-network-detail'); }, 502, 'source_catalogue_unavailable');
   await failing(providerError(403), 409, 'management_credential_required');
   delete gateway.env.ANKKA_MANAGEMENT_TOKEN;
@@ -6708,8 +6712,11 @@ function installDashboardTarget(gateway) {
 
 test('dashboard grants admit a member, preserve source grants, and revoke an existing login after a restart', async () => fixture(async gateway => {
   const target = installDashboardTarget(gateway);
+  let targetReads = 0;
+  gateway.env.DASHBOARD_ACCESS_TARGET = async () => { targetReads += 1; return target; };
   const initial = await gateway.view();
   assert.equal(initial.dashboardAccessAvailable, true);
+  assert.equal(targetReads, 1, 'the roster uses the same verified dashboard target as its plan');
   assert.equal((await gateway.api('/api/status', { email: MEMBER })).status, 401);
   const granted = initial.members.map(member => member.email === MEMBER ? { ...member, dashboardAccess: true } : member);
   const save = await gateway.api('/api/team-actions', { method: 'POST', body: {
@@ -6894,6 +6901,55 @@ test('tool metadata preserves routing, other sources, authority and supports res
   assert.equal(gateway.managementStorage.snapshot(SOURCES_KEY).sources.find((source) => source.id === installed.source.id).toolMetadata, undefined);
 }));
 
+test('a 500-tool edit matches aliases and Company descriptions by exact name in allowlist order', async () => fixture(async (gateway) => {
+  const { serverId, source } = await installAdditionalSource(gateway, { company: 'Example' });
+  const server = gateway.provider.state.servers.get(serverId);
+  const enabledTools = ['company_lookup', ...manyTools(499).map(({ name }) => name)];
+  server.tools = enabledTools.map((name) => ({ name, description: `Read ${name}` })).reverse();
+  server.updated_tools = [
+    { name: 'tool_001', description: 'First provider override' },
+    { name: 'tool_001', description: 'Repeated provider override' },
+  ];
+  const toolMetadata = enabledTools.map((name, index) => ({ name, alias: `lookup_${index}` }));
+  toolMetadata[0].description = 'Operator override';
+  const revision = gateway.managementStorage.snapshot(SOURCES_KEY).revision;
+  const before = gateway.provider.requests.length;
+  const saved = await putInstalledTools(gateway, source.id, revision, enabledTools, {
+    body: { schemaVersion: 1, revision, enabledTools, toolMetadata: toolMetadata.toReversed() },
+  });
+  assert.equal(saved.status, 200, await saved.clone().text());
+  const serverReads = gateway.provider.requests.slice(before).filter((request) =>
+    request.method === 'GET' && request.pathname === `${SERVERS_PATH}/${serverId}`);
+  assert.equal(serverReads.length, 1, 'the catalogue and full descriptions come from the same read');
+  assert.deepEqual(portalMapping(gateway, serverId).updated_tools, toolMetadata.map(({ name, alias, description }) => ({
+    name, alias, enabled: true,
+    description: `Company: "Example".\n\n${description ?? (name === 'tool_001' ? 'First provider override' : `Read ${name}`)}`,
+  })));
+}));
+
+test('Portal verification rejects changed overrides before either a Team read or a tool edit', async () => fixture(async (gateway) => {
+  const { source, serverId } = await installAdditionalSource(gateway);
+  const enabledTools = ['company_lookup'];
+  const revision = gateway.managementStorage.snapshot(SOURCES_KEY).revision;
+  const entry = { name: 'company_lookup', alias: 'lookup', description: 'Find a company.\nUse its\tidentifier.' };
+  const saved = await putInstalledTools(gateway, source.id, revision, enabledTools, {
+    body: { schemaVersion: 1, revision, enabledTools, toolMetadata: [entry] },
+  });
+  assert.equal(saved.status, 200, await saved.clone().text());
+  const mapping = portalMapping(gateway, serverId);
+  for (const change of [{ alias: 'another_lookup' }, { description: 'Changed.' }, { alias: null }]) {
+    mapping.updated_tools = [{ ...entry, ...change, enabled: true }];
+    const baseline = gateway.provider.requests.length;
+    const response = await gateway.api('/api/team');
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).reason, 'team_portal_changed');
+    await refused(await putInstalledTools(gateway, source.id, revision + 1, enabledTools, {
+      body: { schemaVersion: 1, revision: revision + 1, enabledTools, toolMetadata: [] },
+    }), 409, 'source_portal_drift');
+    assertNoMutation(gateway.provider, baseline);
+  }
+}));
+
 test('tool metadata rejects invalid values, disabled original-name collisions and Code Mode collisions before writes', async () => fixture(async (gateway) => {
   const installed = await installAdditionalSource(gateway);
   gateway.provider.state.servers.get(installed.serverId).tools.push({ name: 'company_export', inputSchema: { type: 'object' } });
@@ -6902,6 +6958,7 @@ test('tool metadata rejects invalid values, disabled original-name collisions an
     [{ name: 'company_lookup', alias: '*' }], [{ name: 'company_lookup', alias: 'a'.repeat(41) }],
     [{ name: 'company_lookup', alias: 'company_export' }], [{ name: 'company_lookup', alias: 'company-export' }],
     [{ name: 'company_lookup', description: 'x'.repeat(2001) }], [{ name: 'company_lookup', description: '' }],
+    [{ name: 'company_lookup', description: 'hidden\u0000character' }], [{ name: 'company_lookup', description: 'delete\u007fcharacter' }],
     [{ name: 'company_lookup', alias: 'lookup', enabled: true }],
     [{ name: 'company_lookup', alias: 'lookup' }, { name: 'company_lookup', alias: 'lookup_again' }],
   ]) {
@@ -7857,6 +7914,30 @@ test('an agent gets its own Service Auth policy on the Portal and its sources, b
   assert.deepEqual(Object.keys(state.agents[0]).sort(), ['clientId', 'enabled', 'id', 'name', 'sourceIds', 'tokenId']);
 }));
 
+test('Team reads each missing policy list once for people and agents, then checks again on the next load', () => fixture(async (gateway) => {
+  const view = await gateway.view();
+  const sourceId = installedSourceId(view);
+  const source = app(gateway, 'mcp').id;
+  const portal = app(gateway, 'mcp_portal').id;
+  await savedTeam(gateway, view, { agents: [agent({ sourceIds: [sourceId] })] });
+  const reads = [];
+  gateway.provider.hook(({ record, state }) => {
+    if (record.method === 'GET' && record.pathname.endsWith('/access/apps')) return envelope([...state.apps.values()]);
+    if (record.method === 'GET' && record.pathname.endsWith('/policies')) reads.push(record.pathname);
+  });
+  const expected = [ACCOUNT_APP_POLICIES(portal), ACCOUNT_APP_POLICIES(source)].sort();
+  const verified = await gateway.view();
+  assert.ok(verified.observedAt);
+  assert.equal(verified.agentDrift, null);
+  assert.deepEqual(reads.splice(0).sort(), expected);
+
+  agentPolicies(gateway, source)[0].include.push({ service_token: { token_id: SECOND_AGENT_TOKEN } });
+  const changed = await gateway.view();
+  assert.equal(changed.observedAt, null);
+  assert.deepEqual(changed.agentDrift, { reason: 'team_agent_policy_changed', policyKind: 'source_agents', sourceId });
+  assert.deepEqual(reads.sort(), expected);
+}));
+
 test('Team edits keep agent policies, and removing agents keeps people\'s access', () => fixture(async (gateway) => {
   const view = await gateway.view();
   const sourceId = installedSourceId(view);
@@ -8278,6 +8359,29 @@ test('an admitted agent reaches the Portal in direct mode with its own token and
   // Neither the secret nor the call's arguments or result are kept anywhere.
   const stored = JSON.stringify([...gateway.objects.values()].map(({ storage }) => storage.snapshot()));
   for (const value of [AGENT_SECRET, 'synthetic result', 'nested']) assert.ok(!stored.includes(value), value);
+}));
+
+test('the entrance resolves aliases against the source allowlist on every request', () => fixture(async (gateway) => {
+  const { sourceId, serverId } = await agentBehindEntrance(gateway);
+  const calls = syntheticPortal(gateway, portalAnswer(serverId));
+  const client = entranceClient(gateway);
+  const call = async (name) => (await client.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name } })).json();
+  const revision = gateway.managementStorage.snapshot(SOURCES_KEY).revision;
+  const enabledTools = ['company_prepare', 'company_search'];
+  const aliased = await putInstalledTools(gateway, sourceId, revision, enabledTools, {
+    body: { schemaVersion: 1, revision, enabledTools, toolMetadata: [{ name: 'company_search', alias: 'lookup' }] },
+  });
+  assert.equal(aliased.status, 200, await aliased.clone().text());
+  assert.equal((await call('company_context__lookup')).result.isError, false);
+  assert.equal(calls[0].body.params.name, `${serverId}_lookup`);
+  assert.equal((await call('company_context__company_search')).error.code, -32602);
+  const narrowed = await putInstalledTools(gateway, sourceId, revision + 1, ['company_prepare']);
+  assert.equal(narrowed.status, 200, await narrowed.clone().text());
+  assert.equal((await call('company_context__lookup')).error.code, -32602);
+  assert.equal((await call('company_context__company_search')).error.code, -32602);
+  assert.equal((await call('company_context__company_prepare')).error.code, -32602);
+  await client.settled();
+  assert.equal(calls.length, 1);
 }));
 
 test('the entrance filters a tools list sent as server-sent events and passes a streamed call through', () => fixture(async (gateway) => {

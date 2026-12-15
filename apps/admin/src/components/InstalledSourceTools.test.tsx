@@ -44,12 +44,28 @@ it('resets saved metadata while keeping the allowlist', async () => {
   expect(onSave).toHaveBeenLastCalledWith(source.id, 4, ['lookup'], [], false)
 })
 
+const twoTools: InstalledSourceTools = { ...catalogue, toolMetadata: [{ name: 'lookup', alias: 'catalog_lookup' }],
+  tools: [...catalogue.tools, { name: 'lookup_other', title: null, description: 'Find another record.', readOnlyHint: true, destructiveHint: false, openWorldHint: false }] }
+
+it.each([
+  { conflict: 'a selected alias', alias: 'catalog_lookup', enabledTools: ['lookup', 'lookup_other'] },
+  { conflict: 'an unselected original name', alias: 'lookup', enabledTools: ['lookup_other'] },
+])('rejects an alias that matches $conflict before saving', async ({ alias, enabledTools }) => {
+  const user = userEvent.setup()
+  const onSave = vi.fn(async () => {})
+  render(<InstalledSourceToolsEditor source={source} disabled={false} onLoad={async () => ({ ...twoTools, enabledTools })} onSave={onSave} />)
+  await user.click(screen.getByRole('button', { name: 'Edit tools' }))
+  await user.click(screen.getByText('Customize name and description'))
+  await user.type(screen.getByPlaceholderText('lookup_other'), alias)
+  await user.click(screen.getByRole('button', { name: 'Save tools' }))
+  expect(screen.getByRole('alert')).toHaveTextContent('Use a unique tool name')
+  expect(onSave).not.toHaveBeenCalled()
+})
+
 it('can reuse an alias from a tool removed from the selection', async () => {
   const user = userEvent.setup()
   const onSave = vi.fn(async () => {})
-  const listed: InstalledSourceTools = { ...catalogue, toolMetadata: [{ name: 'lookup', alias: 'catalog_lookup' }],
-    tools: [...catalogue.tools, { name: 'lookup_other', title: null, description: 'Find another record.', readOnlyHint: true, destructiveHint: false, openWorldHint: false }] }
-  render(<InstalledSourceToolsEditor source={source} disabled={false} onLoad={async () => listed} onSave={onSave} />)
+  render(<InstalledSourceToolsEditor source={source} disabled={false} onLoad={async () => twoTools} onSave={onSave} />)
   await user.click(screen.getByRole('button', { name: 'Edit tools' }))
   await user.click(screen.getByRole('checkbox', { name: /^lookuplookup/u }))
   await user.click(screen.getByRole('checkbox', { name: /^lookup_otherlookup_other/u }))

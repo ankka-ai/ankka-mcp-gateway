@@ -447,6 +447,40 @@ describe('GatewayProvider', () => {
     expect(window.location.hash).toBe('')
   })
 
+  it.each([
+    { result: 'confirmed', sourceReads: 2, actionReads: 3 },
+    { result: 'stale draft', sourceReads: 3, actionReads: 3 },
+    { result: 'pending action', sourceReads: 2, actionReads: 4 },
+    { result: 'failed action read', sourceReads: 3, actionReads: 4 },
+  ])('reconciles an immediate installation and retries unconfirmed reads ($result)', async ({ result, sourceReads, actionReads }) => {
+    const succeeded: SourceActions = { ...emptyActions, actions: [{ ...pendingAction, state: 'succeeded', status: 'succeeded', canCancel: false }] }
+    const draft: ManagedSources = { ...sources, sources: installedSources.sources.map((source) => ({ ...source, status: 'draft' as const })) }
+    const getSources = vi.fn<GatewayAdminApi['getSources']>().mockResolvedValueOnce(draft).mockResolvedValue(installedSources)
+    const getSourceActions = vi.fn<GatewayAdminApi['getSourceActions']>()
+      .mockResolvedValueOnce(emptyActions).mockResolvedValueOnce(emptyActions).mockResolvedValue(succeeded)
+    if (result === 'stale draft') getSources.mockResolvedValueOnce(draft)
+    if (result === 'pending action') getSourceActions.mockResolvedValueOnce(pendingActions)
+    if (result === 'failed action read') getSourceActions.mockRejectedValueOnce(new Error('Action read failed'))
+    const client = api({
+      getSources, getSourceActions,
+      prepareSourceAction: vi.fn<GatewayAdminApi['prepareSourceAction']>().mockResolvedValue({
+        schemaVersion: 1, actionId: pendingAction.actionId, status: 'succeeded', expiresAt: pendingAction.expiresAt,
+      }),
+    })
+    render(<GatewayProvider api={client}><SourceActionsProbe /></GatewayProvider>)
+    await screen.findByText('draft')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Prepare connector' })) })
+    expect(screen.getByText('installed')).toBeVisible()
+    expect(screen.getByText('succeeded')).toBeVisible()
+    const error = screen.queryByText(/Connector authorization could not be confirmed/)
+    if (result === 'failed action read') expect(error).toBeVisible()
+    else expect(error).toBeNull()
+    expect(client.prepareSourceAction).toHaveBeenCalledTimes(1)
+    // Counts include the initial load and the preflight action check.
+    expect(getSources).toHaveBeenCalledTimes(sourceReads)
+    expect(getSourceActions).toHaveBeenCalledTimes(actionReads)
+  })
+
   it('preserves the precise stale-draft error while refreshing connectors and actions after a conflict', async () => {
     const client = api({
       checkSourceConnection: vi.fn(), getSources: vi.fn<GatewayAdminApi['getSources']>().mockResolvedValueOnce(sources).mockResolvedValue({ ...sources, revision: 9 }),

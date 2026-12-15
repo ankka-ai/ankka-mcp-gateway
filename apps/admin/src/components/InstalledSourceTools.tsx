@@ -55,20 +55,34 @@ export function InstalledSourceToolsEditor({ source, disabled, onLoad, onSave }:
     }
   }
 
+  const catalogueNames = new Set(catalogue?.tools.map((tool) => tool.name))
+  const selectedNames = new Set(catalogue && !allTools ? selected : [])
+  const metadataByName = new Map<string, ToolMetadata[number]>()
+  for (const entry of catalogue ? metadata : []) {
+    if (!metadataByName.has(entry.name)) metadataByName.set(entry.name, entry)
+  }
+
   async function save() {
     if (!catalogue) return
     const choice = catalogue.pendingTools ?? (allTools ? catalogue.tools.map((tool) => tool.name) : [...selected]).sort()
-    if (metadata.some((entry) => choice.includes(entry.name) && entry.alias &&
-      (!/^[a-zA-Z0-9]+([_-][a-zA-Z0-9]+)*$/.test(entry.alias) || entry.alias.length > 40 ||
-       catalogue.tools.some((tool) => tool.name !== entry.name && tool.name === entry.alias) ||
-       metadata.some((other) => choice.includes(other.name) && other.name !== entry.name && other.alias === entry.alias)))) {
-      setError('Use a unique tool name with letters, numbers, underscores or hyphens, up to 40 characters.')
-      return
+    const chosen = new Set(choice)
+    const selectedMetadata = metadata.filter((entry) => chosen.has(entry.name))
+    // All original names are reserved, but only selected tools keep their aliases.
+    const aliases = new Map<string, string>()
+    for (const { name, alias } of selectedMetadata) {
+      if (!alias) continue
+      const owner = aliases.get(alias)
+      if (!/^[a-zA-Z0-9]+([_-][a-zA-Z0-9]+)*$/.test(alias) || alias.length > 40 ||
+          (alias !== name && catalogueNames.has(alias)) || (owner !== undefined && owner !== name)) {
+        setError('Use a unique tool name with letters, numbers, underscores or hyphens, up to 40 characters.')
+        return
+      }
+      aliases.set(alias, name)
     }
     setSaving(true)
     setError(null)
     try {
-      const overrides = catalogue.pendingToolMetadata ?? metadata.filter((entry) => choice.includes(entry.name)).map((entry) => {
+      const overrides = catalogue.pendingToolMetadata ?? selectedMetadata.map((entry) => {
         const result: ToolMetadata[number] = { name: entry.name }
         if (entry.alias) result.alias = entry.alias
         if (entry.description?.trim()) result.description = entry.description.trim()
@@ -86,9 +100,7 @@ export function InstalledSourceToolsEditor({ source, disabled, onLoad, onSave }:
 
   const busy = disabled || loading || saving
   const pending = catalogue?.pendingTools ?? null
-  const missing = catalogue === null ? [] : (pending ?? catalogue.enabledTools).filter((name) => (
-    !catalogue.tools.some((tool) => tool.name === name)
-  ))
+  const missing = catalogue === null ? [] : (pending ?? catalogue.enabledTools).filter((name) => !catalogueNames.has(name))
   const builtin = catalogue?.catalogueSource === 'gateway'
   const ready = catalogue?.state === 'ready'
   const canSave = ready === true && (allTools ? catalogue?.tools.length > 0 : selected.length > 0) && (pending === null || missing.length === 0)
@@ -129,9 +141,9 @@ export function InstalledSourceToolsEditor({ source, disabled, onLoad, onSave }:
                     listLabel={`${source.label} ${builtin ? 'available' : 'synced'} tools`}
                     missingDescription={builtin ? 'This tool has no description in the installed gateway release.' : 'This tool has no description in Cloudflare’s synced list.'}
                     disabled={busy || pending !== null}
-                    renderDetails={(tool) => (allTools || selected.includes(tool.name)) ? (
+                    renderDetails={(tool) => (allTools || selectedNames.has(tool.name)) ? (
                       <ToolPresentation name={tool.name} upstreamDescription={tool.description ?? ''}
-                        value={metadata.find((entry) => entry.name === tool.name)} disabled={busy || pending !== null}
+                        value={metadataByName.get(tool.name)} disabled={busy || pending !== null}
                         onChange={(entry) => setMetadata((current) => [
                           ...current.filter((item) => item.name !== tool.name), ...(entry ? [entry] : []),
                         ].sort((a, b) => a.name.localeCompare(b.name)))} />

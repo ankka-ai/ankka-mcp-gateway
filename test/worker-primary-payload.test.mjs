@@ -2154,6 +2154,16 @@ test('management API preserves bounded discovery, draft capacity and shared oper
   }
 });
 
+test('stored source records reject hidden fields and accessors without reading them', () => {
+  const record = { schemaVersion: 1, revision: 1, applyMode: 'oauth_per_action', sources: [] };
+  const hidden = Object.defineProperty({ ...record }, 'extra', { value: 'hidden' });
+  assert.equal(safeManagementSources(hidden), null);
+  let reads = 0;
+  const accessor = { ...record, get sources() { reads += 1; return []; } };
+  assert.equal(safeManagementSources(accessor), null);
+  assert.equal(reads, 0);
+});
+
 // A sign-in source is saved before its tools can be listed. That draft, and nothing else, may have no tools.
 test('only the draft of a sign-in source may be saved or stored without tools', async () => {
   const save = (authMode, enabledTools) => parseSourceSave({ schemaVersion: 1, revision: 1,
