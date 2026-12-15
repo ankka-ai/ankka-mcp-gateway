@@ -71,7 +71,7 @@ export const toolMetadataSchema = v.array(v.strictObject({
 }))
 export type ToolMetadata = v.InferOutput<typeof toolMetadataSchema>
 interface InstalledSourceDetailsInput { schemaVersion: number; revision: number; label: string; company?: string }
-interface InstalledToolsInput { schemaVersion: number; revision: number; enabledTools: string[]; toolMetadata?: ToolMetadata; sharedConnection?: true; allTools?: boolean }
+interface InstalledToolsInput { schemaVersion: number; revision: number; enabledTools: string[]; toolMetadata?: ToolMetadata; sharedConnection?: true; allTools?: boolean; catalogueDigest?: string }
 export const sourceConnectionSchema = v.strictObject({
   schemaVersion: v.literal(1),
   sourceId: v.string(),
@@ -227,6 +227,19 @@ const sourceActionToolsSchema = v.strictObject({
   state: v.picklist(['connection_required', 'service_auth_required', 'sync_required', 'unsupported', 'ready']),
   tools: v.pipe(v.array(discoveredToolSchema), v.maxLength(500)),
 })
+const catalogueReviewSchema = v.strictObject({
+  checkedAt: v.nullable(v.pipe(v.string(), v.isoTimestamp())),
+  reviewedAt: v.nullable(v.pipe(v.string(), v.isoTimestamp())),
+  digest: v.nullable(v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/u))),
+  refresh: v.picklist(['gateway', 'sync', 'cached']),
+  error: v.nullable(v.picklist(['unavailable', 'incomplete', 'sync_failed'])),
+  changes: v.pipe(v.array(v.strictObject({
+    name: v.pipe(v.string(), v.minLength(1), v.maxLength(128)),
+    status: v.picklist(['new', 'changed', 'unavailable']),
+    fields: v.array(v.picklist(['title', 'description', 'inputSchema', 'outputSchema', 'annotations'])),
+    previousDescription: v.optional(v.string()),
+  })), v.maxLength(1000)),
+})
 const installedSourceToolsSchema = v.strictObject({
   schemaVersion: v.literal(1),
   sourceId: v.pipe(v.string(), v.regex(/^source-[a-f0-9]{16}$/u)),
@@ -237,6 +250,7 @@ const installedSourceToolsSchema = v.strictObject({
   allTools: v.optional(v.boolean()),
   pendingAllTools: v.optional(v.nullable(v.boolean())),
   catalogueSource: v.optional(v.literal('gateway')),
+  review: v.optional(catalogueReviewSchema),
   toolMetadata: v.optional(toolMetadataSchema),
   pendingToolMetadata: v.optional(v.nullable(toolMetadataSchema)),
   pendingTools: v.nullable(v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(128))), v.minLength(1), v.maxLength(500))),
@@ -628,10 +642,11 @@ export interface GatewayAdminApi {
   switchSourceToServiceToken(revision: number, sourceId: string, operation: ServiceTokenSwitchOperation): Promise<ManagedSources>
   /** Saves the tool choice as its own revision-bound step; the recorded installation is resumed separately. */
   chooseSourceActionTools(actionId: string, revision: number, sourceId: string, enabledTools: string[], allTools?: boolean): Promise<SourceToolChoice>
-  /** Cloudflare’s synced catalogue for an installed connector, plus the saved selection and allTools mode. */
+  /** Reads the gateway or Cloudflare catalogue without requesting a provider sync. */
   getInstalledSourceTools(sourceId: string): Promise<InstalledSourceTools>
+  refreshInstalledSourceTools?(sourceId: string, revision: number): Promise<InstalledSourceTools>
   /** Replaces an installed connector’s allowlist and its Portal tool configuration. Assignments stay as they are. */
-  updateInstalledSourceTools(revision: number, sourceId: string, enabledTools: string[], toolMetadata?: ToolMetadata, sharedConnection?: true, allTools?: boolean): Promise<ManagedSources>
+  updateInstalledSourceTools(revision: number, sourceId: string, enabledTools: string[], toolMetadata?: ToolMetadata, sharedConnection?: true, allTools?: boolean, catalogueDigest?: string): Promise<ManagedSources>
   /** Renames an installed connector in the gateway, in Team, and on its Access policy. Assignments stay as they are. */
   renameInstalledSource(revision: number, sourceId: string, label: string, company?: string): Promise<ManagedSources>
   prepareRuntimeAction(operation: RuntimeOperation, expectedTarget?: RuntimeVersion): Promise<PreparedAction & { operation: RuntimeOperation }>
@@ -768,6 +783,7 @@ const ERROR_MESSAGES = new Map([
   ['source_management_sync_pending', 'Gateway Management is still syncing its new tools. Your selection was not changed. Wait a moment, then save the same selection again here.'],
   ['source_management_connection_required', 'Gateway Management needs to be reauthenticated in Cloudflare before its tools can be synced. Your selection was not changed.'],
   ['source_tools_pending', 'A tool update for this connector is already in progress. Refresh and save that same selection to finish it.'],
+  ['source_catalogue_changed', 'The tool list changed before you saved. Refresh tools and review the latest changes before saving again.'],
   ['source_tools_recovery_required', 'The tool update could not be confirmed. Retry the same selection; the gateway continues from the saved progress.'],
   ['source_portal_drift', 'The Portal configuration does not match this gateway’s record, so the tool selection was not saved. Review the connector in Cloudflare, then try again.'],
   ['source_tool_edit_unavailable', 'This connector’s saved ownership could not be verified, so its tools were not changed. Refresh and try again.'],
@@ -1042,11 +1058,18 @@ export class HttpGatewayAdminApi implements GatewayAdminApi {
     return this.#request(`/api/sources/${encodeURIComponent(sourceId)}/tools`, installedSourceToolsSchema)
   }
 
-  updateInstalledSourceTools(revision: number, sourceId: string, enabledTools: string[], toolMetadata?: ToolMetadata, sharedConnection?: true, allTools?: boolean): Promise<ManagedSources> {
+  refreshInstalledSourceTools(sourceId: string, revision: number): Promise<InstalledSourceTools> {
+    return this.#request(`/api/sources/${encodeURIComponent(sourceId)}/tools`, installedSourceToolsSchema, {
+      method: 'POST', body: JSON.stringify({ schemaVersion: 1, revision }),
+    })
+  }
+
+  updateInstalledSourceTools(revision: number, sourceId: string, enabledTools: string[], toolMetadata?: ToolMetadata, sharedConnection?: true, allTools?: boolean, catalogueDigest?: string): Promise<ManagedSources> {
     const body: InstalledToolsInput = { schemaVersion: 1, revision, enabledTools: [...new Set(enabledTools)].sort() }
     if (toolMetadata !== undefined) body.toolMetadata = toolMetadata
     if (allTools !== undefined) body.allTools = allTools
     if (sharedConnection) body.sharedConnection = true
+    if (catalogueDigest !== undefined) body.catalogueDigest = catalogueDigest
     return this.#request(`/api/sources/${encodeURIComponent(sourceId)}/tools`, managedSourcesSchema, {
       method: 'PUT',
       body: JSON.stringify(body),

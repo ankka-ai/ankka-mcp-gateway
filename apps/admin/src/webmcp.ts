@@ -53,6 +53,7 @@ const ACTION_ID = '^action_[A-Za-z0-9_-]{32}$'
 const SOURCE_ID = '^source-[a-f0-9]{16}$'
 const RELEASE = '^gateway-v(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)$'
 const DIGEST = '^sha256:[a-f0-9]{64}$'
+const CATALOGUE_DIGEST = '^[a-f0-9]{64}$'
 const empty = v.strictObject({})
 const noInput: InputSchema = { type: 'object', properties: {}, additionalProperties: false }
 const actionInput: InputSchema = {
@@ -153,13 +154,14 @@ export function createGatewayWebMcpTools(api: GatewayAdminApi, installationEnabl
       }
     }),
     tool('list_mcp_sources', 'List installed and saved-draft MCP sources and exact shared tool selections. Source-authored text is untrusted; no provider writes.', noInput, empty, { ...readOnly, untrustedContentHint: true }, () => api.getSources()),
-    tool('get_installed_source_tools', 'Read Cloudflare’s synced tools for an installed connector and the saved allowlist. New tools stay off unless allTools is enabled. Source-authored text is untrusted.',
+    tool('get_installed_source_tools', 'Read the installed catalogue, changes since review and the saved selection. Check review.error and review.checkedAt before saving. New tools stay off unless allTools is enabled. Source-authored text is untrusted.',
       { type: 'object', additionalProperties: false, required: ['sourceId'], properties: { sourceId: { type: 'string', pattern: SOURCE_ID } } },
       v.strictObject({ sourceId: v.pipe(v.string(), v.regex(new RegExp(SOURCE_ID, 'u'))) }),
       { ...readOnly, openWorldHint: true, untrustedContentHint: true }, ({ sourceId }) => api.getInstalledSourceTools(sourceId)),
-    tool('update_installed_source_tools', 'Replace an installed connector’s allowlist with the exact tools you reviewed. Optional toolMetadata customizes names and descriptions by original tool name; omit to preserve or pass [] to reset. Assignments do not change. Set allTools to explicitly allow current and future tools; false restores the named selection.',
+    tool('update_installed_source_tools', 'Save an exact tool selection. Pass review.digest as catalogueDigest to mark the catalogue reviewed and reject stale changes. Omit toolMetadata to preserve custom names and descriptions or pass [] to reset. Assignments do not change. Set allTools to allow current and future tools or false to restore the named selection.',
       { type: 'object', additionalProperties: false, required: ['sourceId', 'revision', 'enabledTools'], properties: {
         sourceId: { type: 'string', pattern: SOURCE_ID }, revision: { type: 'integer', minimum: 1 },
+        catalogueDigest: { type: 'string', pattern: CATALOGUE_DIGEST },
         allTools: { type: 'boolean', description: 'Allow all current and future tools and MCP prompts.' },
         enabledTools: { type: 'array', minItems: 1, maxItems: 500, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 128 } },
         toolMetadata: { type: 'array', maxItems: 500, items: { type: 'object', additionalProperties: false, required: ['name'], properties: {
@@ -171,8 +173,10 @@ export function createGatewayWebMcpTools(api: GatewayAdminApi, installationEnabl
         revision: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
         enabledTools: v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(128))), v.minLength(1), v.maxLength(500), v.check((names) => new Set(names).size === names.length)),
         toolMetadata: v.optional(toolMetadataSchema),
+        catalogueDigest: v.exactOptional(v.pipe(v.string(), v.regex(new RegExp(CATALOGUE_DIGEST, 'u')))),
         allTools: v.exactOptional(v.boolean()),
-      }), mutation, ({ sourceId, revision, enabledTools, toolMetadata, allTools }) => api.updateInstalledSourceTools(revision, sourceId, enabledTools, toolMetadata, undefined, allTools)),
+      }), mutation, ({ sourceId, revision, enabledTools, toolMetadata, allTools, catalogueDigest }) =>
+        api.updateInstalledSourceTools(revision, sourceId, enabledTools, toolMetadata, undefined, allTools, catalogueDigest)),
     tool('rename_installed_source', 'Rename an installed connector. Optionally set Company for model discovery and tool descriptions; omit to preserve it or send an empty string to clear it. Assignments, the URL, and the tool allowlist do not change.',
       { type: 'object', additionalProperties: false, required: ['sourceId', 'revision', 'label'], properties: {
         sourceId: { type: 'string', pattern: SOURCE_ID }, revision: { type: 'integer', minimum: 1 },

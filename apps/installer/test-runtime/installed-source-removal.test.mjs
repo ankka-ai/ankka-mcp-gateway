@@ -2,12 +2,10 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { build } from 'esbuild';
-import { Miniflare } from 'miniflare';
 import { cloudflareProvider, installReadyGateway } from '../../../test/payload-lifecycle.mjs';
 
+import { installedSourceRuntime } from './installed-source-runtime.mjs';
 import { pausedGateway } from './paused-source-fixture.mjs';
 
 const origin = 'https://manage.example.com';
@@ -40,30 +38,14 @@ for (const state of ['installed', 'connection-paused']) test(`${state} source re
   if (state === 'connection-paused') management[sourcesKey].revision += 1;
   const { revision, sources: [source] } = management[sourcesKey];
   assert.equal(source.status, state === 'connection-paused' ? 'draft' : 'installed');
-  const bundle = await build({ entryPoints: [fileURLToPath(new URL('./installed-source-removal-worker.mjs', import.meta.url))],
-    bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', external: ['cloudflare:workers'] });
   const directory = await mkdtemp(join(tmpdir(), 'ankka-removal-runtime-'));
   let runtime;
-  const boot = () => new Miniflare({ host: '127.0.0.1', port: 0, cf: false,
-    unsafeDevRegistryPath: join(directory, 'registry'), resourcePersistencePath: join(directory, 'storage'),
-    workers: [{ config: { name: 'installed-removal-runtime', compatibilityDate: '2026-08-14',
-      manifest: { mainModule: 'fixture.mjs', modules: { 'fixture.mjs': { type: 'esm', contents: bundle.outputFiles[0].text } } },
-      env: { ...Object.fromEntries(Object.entries(gateway.env).filter(([key]) => key !== 'ADMIN_STATE')
-        .map(([key, value]) => [key, { type: 'text', value }])),
-      ADMIN_STATE: { type: 'durable-object', worker: 'installed-removal-runtime', exportName: 'RemovalState' } },
-      exports: { RemovalState: { type: 'durable-object', storage: 'sqlite' } } },
-    dev: { outboundService: { type: 'fetcher', handler: (request) => {
-      assert.equal(new URL(request.url).origin, 'https://api.cloudflare.com');
-      // The outbound service transport reconstructs Request.redirect. The
-      // production fetch already selected manual redirects before this hop.
-      return provider.fetch(new Request(request.url, { method: request.method, headers: request.headers,
-        body: request.body, duplex: 'half', redirect: 'manual' }));
-    } } } }] });
   const post = (path, body, isRoot = false) => runtime.dispatchFetch(`${origin}${path}`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-fixture-root': String(isRoot) }, body: JSON.stringify(body),
   });
   const remove = () => post('/source-removal', { schemaVersion: 1, revision, sourceId: source.id, actorEmail: 'admin@example.com' });
   try {
+    const boot = await installedSourceRuntime(gateway, directory);
     runtime = boot(); await runtime.ready;
     assert.equal((await post('/fixture/seed', management)).status, 200);
     assert.equal((await post('/fixture/seed', root, true)).status, 200);

@@ -298,6 +298,9 @@ test('drift: a bearer record is accepted only for the service-token mode', async
 
 test('switching a shared sign-in source to its token keeps tools and Team assignments and deletes the old record', async () => fixture(async (gateway) => {
   const source = await installedOauthSource(gateway);
+  const catalogueKey = `ankka-mcp-gateway/source-catalogue/v1/${source.id}`;
+  await gateway.api(`/api/sources/${source.id}/tools`);
+  assert.ok(gateway.storage.snapshot(catalogueKey)?.latest);
   const team = await (await gateway.api('/api/team')).json();
   const assigned = await gateway.api('/api/team-actions', { method: 'POST', body: { schemaVersion: 1, expectedRevision: team.revision,
     members: team.members.map((member) => member.email === MEMBER ? { ...member, sourceIds: [...member.sourceIds, source.id].sort() } : member) } });
@@ -361,6 +364,7 @@ test('switching a shared sign-in source to its token keeps tools and Team assign
   assert.deepEqual(gateway.provider.state.policies.get(appId), policyBefore, 'the Team policy is untouched');
   const ownership = gateway.storage.snapshot(CONTROL_KEY).sourceOwnership.find((entry) => entry.sourceId === source.id).resources;
   assert.equal(ownership[0].provider.id, tokenId);
+  assert.equal(gateway.storage.snapshot(catalogueKey), null);
   assert.deepEqual(ownership[2], before[2]);
   const view = await (await gateway.api('/api/team')).json();
   assert.ok(view.members.find((member) => member.email === MEMBER).sourceIds.includes(source.id));

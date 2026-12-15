@@ -42,6 +42,9 @@ export function AgentToolsDialog({ agent, reach, sources, disabled, loadTools, o
     try {
       const results = await Promise.all(reach.map(async (sourceId) => {
         const catalogue = await loadTools(sourceId)
+        // A retained catalogue explains a failed refresh in Edit tools. It
+        // cannot establish which permissions can be assigned to an agent.
+        if (catalogue.review?.error) throw new Error('catalogue_unavailable')
         const enabled = catalogue.allTools ? null : new Set(catalogue.enabledTools)
         const allowed = enabled ? catalogue.tools.filter(tool => enabled.has(tool.name)) : catalogue.tools
         const allowedNames = new Set(allowed.map(tool => tool.name))
@@ -55,7 +58,7 @@ export function AgentToolsDialog({ agent, reach, sources, disabled, loadTools, o
       }))
       setLoaded(results)
     } catch {
-      setError('The connectors’ tools could not be loaded. Close this dialog and try again.')
+      setError('The connectors’ tools could not be loaded. Refresh the tools in Connectors before trying again.')
     }
   }
 

@@ -784,6 +784,26 @@ describe('TeamPage', () => {
     expect(prepareTeamAction.mock.calls[0]?.[3]).toBeUndefined()
   })
 
+  it('refuses to assign tools from a stale catalogue after a failed refresh', async () => {
+    const user = userEvent.setup()
+    const [knowledge] = team.sources
+    if (!knowledge) throw new Error('expected the fixture connector')
+    const saved: Team = { ...team, sources: [{ ...knowledge, agentAccess: 'available' }],
+      agents: [{ id: 'agent-0000000000000001', name: 'Weekly reports', clientId: `${'a'.repeat(32)}.access`,
+        tokenId: '11111111-2222-4333-8444-555555555555', enabled: true, sourceIds: [sourceId],
+        appliedSourceIds: [sourceId], lastUsedAt: null }] }
+    const getInstalledSourceTools = vi.fn<GatewayAdminApi['getInstalledSourceTools']>().mockResolvedValue({
+      schemaVersion: 1, sourceId, revision: 3, state: 'ready', enabledTools: ['search'],
+      tools: [{ name: 'search', readOnlyHint: true }], pendingTools: null,
+      review: { checkedAt: '2026-10-29T08:00:00.000Z', reviewedAt: null, digest: null, refresh: 'sync', error: 'sync_failed', changes: [] },
+    })
+    renderTeam(api({ getTeam: vi.fn(async () => structuredClone(saved)), getInstalledSourceTools }))
+    await user.click(await screen.findByRole('button', { name: 'Tools for Weekly reports' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Tools for Weekly reports' })
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Refresh the tools')
+    expect(within(dialog).getByRole('button', { name: 'Use these tools' })).toBeDisabled()
+  })
+
   it('preselects only read tools for an agent, keeps what the operator chose and saves exact tool references', async () => {
     const user = userEvent.setup()
     const prepareTeamAction = vi.fn<(revision: number, members: TeamMember[], teams?: TeamGrant[], agents?: AgentGrant[]) => Promise<never>>(() => new Promise(() => {}))

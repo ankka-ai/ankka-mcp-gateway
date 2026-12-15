@@ -11,6 +11,7 @@ interface ToolChecklistProps {
   listLabel: string
   /** Shown for a tool whose origin supplied no description. */
   missingDescription: string
+  statusByName?: ReadonlyMap<string, string>
   renderDetails?(tool: DiscoveredTool): ReactNode
   allTools?: boolean
   onAllToolsChange?(value: boolean): void
@@ -31,7 +32,7 @@ function annotation(tool: DiscoveredTool): string {
  * source fills it from Cloudflare's synced list after the operator has connected it. Names, descriptions and hints are
  * source-authored either way: review aids, never an authorization boundary.
  */
-export function ToolChecklist({ tools, selected, onChange, listLabel, missingDescription, renderDetails, allTools = false, onAllToolsChange, disabled = false }: ToolChecklistProps) {
+export function ToolChecklist({ tools, selected, onChange, listLabel, missingDescription, renderDetails, statusByName, allTools = false, onAllToolsChange, disabled = false }: ToolChecklistProps) {
   const [filter, setFilter] = useState('')
   const filterId = useId()
   const selectedNames = useMemo(() => new Set(allTools ? tools.map((tool) => tool.name) : selected), [allTools, selected, tools])
@@ -103,7 +104,9 @@ export function ToolChecklist({ tools, selected, onChange, listLabel, missingDes
                 : selected.filter((name) => name !== tool.name))}
             />
             <span className="min-w-0">
-              <span className="flex flex-wrap items-baseline gap-x-2"><strong className="text-sm text-kumo-strong">{tool.title || tool.name}</strong><code className="text-xs text-kumo-subtle">{tool.name}</code></span>
+              <span className="flex flex-wrap items-baseline gap-x-2"><strong className="text-sm text-kumo-strong">{tool.title || tool.name}</strong><code className="text-xs text-kumo-subtle">{tool.name}</code>
+                {statusByName?.has(tool.name) ? <span className="tool-chip">{statusByName.get(tool.name)}</span> : null}
+              </span>
               <span className="mt-1 block text-xs leading-5 text-kumo-subtle">{tool.description || missingDescription}</span>
               <small className="mt-1 block text-[0.6875rem] text-kumo-inactive">{annotation(tool)}</small>
             </span>

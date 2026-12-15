@@ -650,6 +650,29 @@ describe('the tool choice of a sign-in connector', () => {
     expect(error.message).not.toContain('synthetic-sensitive')
   })
 
+  it('requests an explicit refresh and binds the saved selection to the returned catalogue digest', async () => {
+    const review = {
+      checkedAt: '2026-10-08T12:00:00.000Z', reviewedAt: null, digest: 'a'.repeat(64), refresh: 'sync', error: null,
+      changes: [{ name: 'records_search', status: 'new', fields: [] }],
+    }
+    const listed = { schemaVersion: 1, sourceId, revision: 4, state: 'ready', enabledTools: ['records_search'], pendingTools: null,
+      tools: [{ name: 'records_search', ...bare }], review }
+    const saved = { schemaVersion: 1, revision: 4, applyMode: 'account_token', installationEnabled: false, sources: [] }
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(listed)).mockResolvedValueOnce(Response.json(saved))
+      .mockResolvedValueOnce(Response.json({ ...listed, review: { ...review, digest: 'unexpected' } }))
+    vi.stubGlobal('fetch', fetch)
+    const api = new HttpGatewayAdminApi()
+    await expect(api.refreshInstalledSourceTools(sourceId, 4)).resolves.toEqual(listed)
+    expect(fetch).toHaveBeenNthCalledWith(1, `/api/sources/${sourceId}/tools`, expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ schemaVersion: 1, revision: 4 }),
+    }))
+    await expect(api.updateInstalledSourceTools(4, sourceId, listed.enabledTools, [], undefined, false, review.digest)).resolves.toEqual(saved)
+    expect(fetch).toHaveBeenNthCalledWith(2, `/api/sources/${sourceId}/tools`, expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ schemaVersion: 1, revision: 4, enabledTools: listed.enabledTools, toolMetadata: [], allTools: false, catalogueDigest: review.digest }),
+    }))
+    await expect(api.getInstalledSourceTools(sourceId)).rejects.toMatchObject({ code: 'response_invalid' })
+  })
+
   it('reads an installed connector’s synced tools and saves the explicit selection', async () => {
     const listed = {
       schemaVersion: 1, sourceId, revision: 4, state: 'ready', pendingTools: null, catalogueSource: 'gateway',

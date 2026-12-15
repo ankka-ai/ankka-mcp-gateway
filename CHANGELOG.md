@@ -57,6 +57,11 @@ Notable public product and repository changes are recorded here.
   resources, you can clear the saved entry without changing Cloudflare. Adding
   a connector keeps tools omitted from other connectors disabled.
 
+- Review new, changed and unavailable tools in **Edit tools** or through
+  Gateway Management. A failed refresh keeps the last successful list.
+  Your existing selection, All tools setting and Team assignments stay in
+  place when you refresh.
+
 - Fix installing a new connector that uses an Access service token. Cloudflare
   refuses its Access application through the zone path (HTTP 400, code 12130,
   "app and token domain mismatch"), so the installation stopped at **recovery

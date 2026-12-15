@@ -201,6 +201,23 @@ describe('Gateway WebMCP tool contracts', () => {
     expect(refresh).not.toHaveBeenCalled()
   })
 
+  it('passes the reviewed catalogue digest with the exact tool selection and rejects malformed digests', async () => {
+    const { api, call, sources } = fixture()
+    const catalogueDigest = 'a'.repeat(64)
+    const review = { digest: catalogueDigest, changes: [{ name: 'lookup', status: 'new', fields: [] }] }
+    api.getInstalledSourceTools.mockResolvedValue({ review })
+    expect(await call('get_installed_source_tools', { sourceId })).toMatchObject({ ok: true, result: { review } })
+    const selection = { sourceId, revision: sources.revision, enabledTools: ['search'], allTools: false }
+    expect(await call('update_installed_source_tools', { ...selection, catalogueDigest: 'invalid' }))
+      .toMatchObject({ ok: false, error: { code: 'webmcp_input_invalid' } })
+    expect(api.updateInstalledSourceTools).not.toHaveBeenCalled()
+    api.updateInstalledSourceTools.mockResolvedValue(sources)
+    expect(await call('update_installed_source_tools', { ...selection, catalogueDigest })).toEqual({ ok: true, result: sources })
+    expect(api.updateInstalledSourceTools).toHaveBeenCalledExactlyOnceWith(
+      sources.revision, sourceId, ['search'], undefined, undefined, false, catalogueDigest,
+    )
+  })
+
   it('offers exactly twenty-two non-generic tools when installation is enabled', () => {
     const { tools } = fixture()
     expect(tools.map((tool) => tool.name).sort()).toEqual([...names].sort())

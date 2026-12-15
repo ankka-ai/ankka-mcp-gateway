@@ -111,11 +111,12 @@ credential headers, embedded credentials, private-network endpoints, wildcard
 tools, and manually supplied bearer tokens are rejected.
 
 Saving a source changes gateway Durable Object state only. Applying it requires
-a new, short-lived Cloudflare authorization. Changing the tools of a connector
-that is already installed is separate: Edit tools reads Cloudflare’s synced
-catalogue with the management token, and saving replaces that connector’s exact
-allowlist and its Portal tool configuration. Tools that were not already allowed
-stay off until you select them. Renaming an installed connector updates its
+a new, short-lived Cloudflare authorization. For an installed connector,
+[Edit tools](SOURCE_CAPABILITIES.md#review-catalogue-changes) compares the
+available catalogue with the last reviewed one. A refresh keeps the current
+selection and Team assignments. Saving applies the reviewed tool selection
+and Portal configuration. New tools stay off until selected unless the
+operator enabled All tools. Renaming an installed connector updates its
 name in the gateway, in Team, and on its Access policy. The URL, the tool
 allowlist, and who can use it stay as they are. A protected source defaults to
 `onBehalfOfUser: false`: a gateway operator connects it once, Cloudflare stores

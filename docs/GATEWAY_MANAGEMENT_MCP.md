@@ -23,9 +23,10 @@ The source exposes status, URL-source discovery and installation, tool selection
 editing the allowlist of an installed connector, renaming an installed connector,
 source removal, Team assignments,
 source OAuth diagnostics, signed update and rollback review and consent handoffs.
-`get_installed_source_tools`, `update_installed_source_tools`, and `rename_installed_source` use the same
-handlers as Edit tools and Save name. They appear in an agent’s tool list only after the
-installed Gateway Management allowlist includes them. The dashboard can edit
+`get_installed_source_tools`, `refresh_installed_source_tools`,
+`update_installed_source_tools` and `rename_installed_source` use the same
+handlers as the dashboard. An agent can call these tools only when the
+Gateway Management selection allows them. The dashboard can edit
 tools or rename a connector without that allowlist entry. The source calls the same handlers, ownership
 checks, revision checks, action journals, and recovery rules as the dashboard.
 `check_mcp_source_connection` runs the connection check behind the dashboard's
@@ -169,9 +170,30 @@ tools that are not selected. Stored tool allowlists constrain `tools/call`,
 including calls made directly to the Worker. Cloudflare's Portal mapping also
 keeps unselected tools disabled. Discovery does not grant execution permission.
 
+### Review an installed connector
+
+1. Call `get_installed_source_tools` with the installed `sourceId`. Compare
+   `tools`, `enabledTools`, `allTools` and `review.changes`. Check
+   `review.checkedAt` and `review.reviewedAt` for the last successful read
+   and the last review.
+2. To request a fresh check, call `refresh_installed_source_tools` with
+   `sourceId` and the returned `revision`. The `review.refresh` field
+   distinguishes a built-in catalogue (`gateway`), a Cloudflare sync
+   (`sync`) and a read of Cloudflare’s saved list (`cached`). If
+   `review.error` is set, keep the prior selection and resolve the failed
+   check before applying changes.
+3. Explain the [catalogue changes](SOURCE_CAPABILITIES.md#review-catalogue-changes)
+   using the fields available. Never run a newly discovered tool to determine
+   what it does. When instructed to save, pass the exact `enabledTools`,
+   `sourceId`, `revision` and the reviewed `review.digest` as
+   `catalogueDigest` to `update_installed_source_tools`. If the catalogue
+   or revision has changed, read and review it again before submitting.
+
+### New Gateway Management tools
+
 After a gateway upgrade adds tools, open **Edit tools** in Ankka. Gateway
 Management's catalogue comes directly from the installed release, so it does not
-require a separate Cloudflare capability sync. Select **Check again** if the
+require a separate Cloudflare capability sync. Select **Refresh tools** if the
 editor was already open. New tools appear unchecked in manual mode.
 The explicit All tools option (`allTools: true`) also allows future tools and
 MCP prompts; `allTools: false` returns to the named selection. Native management
