@@ -4,6 +4,12 @@ Notable public product and repository changes are recorded here.
 
 ## Unreleased
 
+- Recover a connector deleted in Cloudflare. Connectors marks the missing
+  server, other connections stay checkable, and Team shows saved assignments
+  for review. When Cloudflare has already removed the mapping and all owned
+  resources, you can clear the saved entry without changing Cloudflare. Adding
+  a connector keeps tools omitted from other connectors disabled.
+
 - Fix installing a new connector that uses an Access service token. Cloudflare
   refuses its Access application through the zone path (HTTP 400, code 12130,
   "app and token domain mismatch"), so the installation stopped at **recovery

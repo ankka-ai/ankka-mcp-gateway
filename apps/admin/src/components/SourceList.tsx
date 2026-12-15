@@ -123,13 +123,14 @@ export function SourceList({ sources, connectionRevision, onCheckConnection, ins
         <tbody>
           {visibleSources.map((source) => {
             const installation = installationDetails?.(source.id)
+            const missing = connections[source.id]?.reason === 'source_missing'
             const isExpanded = expanded === source.id || pendingRemovalSourceId === source.id || tokenSwitch?.sourceId === source.id
             const sourceDetailsId = `${detailsId}-${source.id}`
             const connection = source.authMode === 'oauth'
               ? source.onBehalfOfUser ? source.id === 'source-616e6b6b616d6370' ? 'Individual sign-in (previous setup)' : gatewayHostedSource(source.id) ? 'Individual sign-in' : 'Legacy user-bound OAuth' : 'Operator-connected OAuth'
               : source.authMode === 'access_service_token' ? 'Cloudflare Access service token' : 'Public'
             // A shared sign-in to an endpoint behind your own Access application can move to a service token.
-            const switchable = source.status === 'installed' && source.authMode === 'oauth' && !source.onBehalfOfUser &&
+            const switchable = !missing && source.status === 'installed' && source.authMode === 'oauth' && !source.onBehalfOfUser &&
               source.id !== 'source-616e6b6b616d6370' && !gatewayHostedSource(source.id)
 
             return (
@@ -153,7 +154,7 @@ export function SourceList({ sources, connectionRevision, onCheckConnection, ins
                   <td className="px-3 py-3">
                     {pendingRemovalSourceId === source.id ? <span className="text-warning-strong">Removal started</span> : source.status === 'installed' ? (
                       <ConnectionStatus result={connections[source.id]} label={source.label} disabled={isBusy || sourceToolsDisabled}
-                        onReconnect={source.authMode === 'oauth' && !source.onBehalfOfUser && onReconnect
+                        onReconnect={!missing && source.authMode === 'oauth' && !source.onBehalfOfUser && onReconnect
                           ? () => { const result = connections[source.id]; onReconnect(source.id, result && 'reconnectUrl' in result ? result.reconnectUrl : undefined) } : undefined} />
                     ) : (
                       <div className="flex flex-wrap items-center gap-2">
@@ -186,7 +187,7 @@ export function SourceList({ sources, connectionRevision, onCheckConnection, ins
                     <td colSpan={3} className="px-5 py-5 sm:pl-14">
                       <p className="text-xs text-kumo-subtle">{connection}</p>
                       {source.status === 'installed' ? <ConnectionDetails result={connections[source.id]} /> : null}
-                      {source.id === 'source-616e6b6b616d6370' && source.status === 'installed' && source.onBehalfOfUser && onShareManagement ? <div className="mt-3">
+                      {!missing && source.id === 'source-616e6b6b616d6370' && source.status === 'installed' && source.onBehalfOfUser && onShareManagement ? <div className="mt-3">
                         <p className="text-sm text-kumo-subtle">Use one operator connection for your team. Team assignments and selected tools stay the same.</p>
                         <Button variant="secondary" className="mt-2" disabled={isBusy || sourceToolsDisabled || sharing} loading={sharing} onClick={() => void shareManagement()}>Use shared connection</Button>
                         {shareError ? <p role="alert" className="mt-2 text-sm text-danger">{shareError}</p> : null}
@@ -203,10 +204,10 @@ export function SourceList({ sources, connectionRevision, onCheckConnection, ins
                         <Button variant="secondary-destructive" className="pressable mt-4" disabled={isBusy || removeDisabled}
                           onClick={() => onRemoveDraft(source.id)}>Remove connector</Button>
                       ) : null}
-                      {source.status === 'installed' && onRenameSource ? (
+                      {source.status === 'installed' && !missing && onRenameSource ? (
                         <InstalledSourceName source={source} disabled={isBusy || sourceToolsDisabled} onRename={onRenameSource} />
                       ) : null}
-                      {source.status === 'installed' && onLoadSourceTools && onSaveSourceTools ? (
+                      {source.status === 'installed' && !missing && onLoadSourceTools && onSaveSourceTools ? (
                         <InstalledSourceToolsEditor
                           source={source}
                           disabled={isBusy || sourceToolsDisabled}
@@ -220,6 +221,7 @@ export function SourceList({ sources, connectionRevision, onCheckConnection, ins
                       ) : null}
                       {source.status === 'installed' && removalEnabled && onRemove && onRefresh ? <SourceRemoval
                         source={source}
+                        missing={missing}
                         pending={pendingRemovalSourceId === source.id}
                         disabled={isBusy || Boolean(removalDisabled) || (pendingRemovalSourceId !== undefined && pendingRemovalSourceId !== source.id)}
                         credentialConfigured={removalCredentialConfigured === true}

@@ -235,6 +235,14 @@ describe('Gateway WebMCP tool contracts', () => {
     expectNoApiCalls(api)
   })
 
+  it('keeps recovery in the gateway when a missing connector blocks Team changes', async () => {
+    const { api, call, team } = fixture()
+    api.getTeam.mockResolvedValue({ ...team, managementCredentialConfigured: true, editingDisabledReason: 'source_missing' })
+    expect(await call('get_gateway_capabilities')).toMatchObject({ ok: true, result: {
+      team: { editingEnabled: false, editingDisabledReason: 'source_missing', management: 'customer_gateway' },
+    } })
+  })
+
   it.each(['read_only', 'read_write'] as const)('reports runtime capability %s without exposing the roster or claiming health', async (capabilityMode) => {
     const { api, call, team, sources } = fixture()
     const status = await api.getStatus()
