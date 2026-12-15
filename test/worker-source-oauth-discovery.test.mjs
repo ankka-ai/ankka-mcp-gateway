@@ -129,7 +129,7 @@ async function gorgiasFixture(run, { granted = READ_SCOPE, supported = [...READ_
   }, async () => {
     const started = await post('/source-oauth/start', { schemaVersion: 1, actionId: gateway.action.actionId,
       sourceId: gateway.source.id, revision: gateway.revision, actorEmail: 'admin@example.com' });
-    await run({ started, registrations, imports, storage: gateway.storage, accessToken,
+    await run({ started, registrations, imports, storage: gateway.storage, sourceId: gateway.source.id, accessToken,
       async finish() {
         const authorization = new URL((await started.clone().json()).authorizationUrl);
         return post('/source-oauth/callback', { actorEmail: 'admin@example.com', state: authorization.searchParams.get('state'),
@@ -154,15 +154,26 @@ test('Gorgias requests only ticket-read and identity scopes and imports the conf
   });
 });
 
-test('Gorgias rejects missing, write-capable or unrequested grants before credential import', async () => {
-  for (const granted of [null, 'openid', `${READ_SCOPE} tickets:write`, `${READ_SCOPE} customers:read`]) {
-    await gorgiasFixture(async ({ started, finish, imports, storage }) => {
+test('Gorgias records only a fixed reason for refused token scopes before credential import', async () => {
+  for (const [granted, reason] of [
+    [null, 'scope_omitted'],
+    ['openid', 'ticket_read_missing'],
+    [`${READ_SCOPE} tickets:write`, 'unrequested_write_scope'],
+    [`${READ_SCOPE} customers:read`, 'unrequested_scope'],
+    ['openid,tickets:read', 'scope_comma_separated'],
+    ['openid  tickets:read', 'scope_spacing_invalid'],
+    ['tickets:read offline_access', 'unrequested_offline_access'],
+  ]) {
+    await gorgiasFixture(async ({ started, finish, imports, storage, sourceId, accessToken }) => {
       assert.equal(started.status, 200);
       const finished = await finish();
       assert.equal(finished.status, 409);
       assert.equal((await finished.json()).error, 'source_oauth_scope_unsupported');
       assert.equal(imports.length, 0);
       assert.equal(storage.snapshot(OAUTH_KEY), undefined);
+      const diagnostic = storage.snapshot(`ankka-mcp-gateway/source-oauth-diagnostic/v1/${sourceId}`);
+      assert.deepEqual(diagnostic, { stage: 'token_response', reason, status: 'failed', httpStatus: 200, at: diagnostic.at });
+      assert.equal(JSON.stringify(storage.writes).includes(accessToken), false);
     }, { granted });
   }
 });
