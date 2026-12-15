@@ -578,20 +578,21 @@ describe('offline gateway release signing and R2 object plan', () => {
 describe.each([
   ['GOOGLE_TOKEN_ENDPOINT', 'https://oauth2.googleapis.com/token'],
   ['META_ADS_TOKEN_ENDPOINT', 'https://graph.facebook.com/v26.0/oauth/access_token'],
-])('embedded authorization protocol metadata: %s', (identifier, endpoint) => {
-  it('accepts only the fixed public token endpoint assignment', async () => {
+  ['UnsupportedTokenType', 'unsupported_token_type'],
+])('embedded authorization protocol metadata: %s', (identifier, literal) => {
+  it('accepts only the fixed public protocol assignment', async () => {
     const input = await releaseFixture();
     try {
       await replacePayloadAndRebuildManifest(input, 'payload/worker/index.js',
-        `// ankka-control-plane-origin:https://deploy.ankka.ai\nconst ${identifier} = ${JSON.stringify(endpoint)}; export default {}`);
+        `// ankka-control-plane-origin:https://deploy.ankka.ai\nconst ${identifier} = ${JSON.stringify(literal)}; export default {}`);
       await expect(prepare(input)).resolves.toBeDefined();
     } finally { await input.cleanup(); }
   });
   it.each([
-    `${endpoint}?credential=synthetic-credential`,
+    `${literal}?credential=synthetic-credential`,
     'https://foreign.example.com/token',
     'synthetic-credential-value',
-  ])('still rejects a credential-like assignment disguised as an endpoint: %s', async (value) => {
+  ])('still rejects a credential-like assignment disguised as metadata: %s', async (value) => {
     const input = await releaseFixture();
     try {
       await replacePayloadAndRebuildManifest(input, 'payload/worker/index.js',
