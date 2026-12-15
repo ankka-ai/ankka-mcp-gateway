@@ -13,7 +13,7 @@ test('connect page runs in workerd and preserves the portal response and POST', 
   const seen = [];
   const directory = await mkdtemp(join(tmpdir(), 'ankka-connect-page-'));
   const runtime = new Miniflare({ host: '127.0.0.1', port: 0, cf: false, unsafeDevRegistryPath: directory,
-    workers: [{ config: { type: 'worker', name: 'connect-page-test', compatibilityDate: '2026-08-29',
+    workers: [{ config: { name: 'connect-page-test', compatibilityDate: '2026-08-29',
       manifest: { mainModule: 'worker.mjs', modules: { 'worker.mjs': { type: 'esm', contents: bundle.outputFiles[0].text } } },
       env: { MCP_HOSTNAME: { type: 'text', value: 'connect.example.com' } },
     }, dev: { outboundService: { type: 'fetcher', handler: async (request) => {

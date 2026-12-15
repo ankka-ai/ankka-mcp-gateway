@@ -31,11 +31,11 @@ async function runtime(directory, changedConnection = connection) {
   const readStarted = Promise.withResolvers();
   const mf = new Miniflare({ host: '127.0.0.1', port: 0, cf: false,
     unsafeDevRegistryPath: join(directory, 'registry'), resourcePersistencePath: join(directory, 'storage'),
-    workers: [{ config: { type: 'worker', name: 'api-source-fixture', compatibilityDate: '2026-08-08', compatibilityFlags: [],
+    workers: [{ config: { name: 'api-source-fixture', compatibilityDate: '2026-08-08', compatibilityFlags: [],
       manifest: { mainModule: 'fixture.mjs', modules: { 'fixture.mjs': { type: 'esm', contents: bundle.outputFiles[0].text } } },
       env: {
-        SOURCE: { type: 'durable-object', workerName: 'api-source-fixture', exportName: 'ApiSourceFixture' },
-        FIXTURE: { type: 'durable-object', workerName: 'api-source-fixture', exportName: 'ApiSourceFixture' },
+        SOURCE: { type: 'durable-object', worker: 'api-source-fixture', exportName: 'ApiSourceFixture' },
+        FIXTURE: { type: 'durable-object', worker: 'api-source-fixture', exportName: 'ApiSourceFixture' },
         LOADER: { type: 'worker-loader' },
         PUBLIC_ORIGIN: { type: 'text', value: 'https://api-source.example.com' },
         ACCESS_TEAM_DOMAIN: { type: 'text', value: 'team.cloudflareaccess.com' },

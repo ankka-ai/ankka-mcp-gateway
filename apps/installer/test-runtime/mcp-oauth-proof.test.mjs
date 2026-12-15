@@ -39,11 +39,11 @@ async function fixture() {
       description: drift ? 'another-owner' : marker, auth_type: 'oauth' } });
   }
   runtime = new Miniflare({ host: '127.0.0.1', port: 0, cf: false, unsafeDevRegistryPath: directory,
-    workers: [{ config: { type: 'worker', name: 'oauth-proof-test', compatibilityDate: '2026-09-02',
+    workers: [{ config: { name: 'oauth-proof-test', compatibilityDate: '2026-09-02',
       compatibilityFlags: ['global_fetch_strictly_public'],
       manifest: { mainModule: 'worker.mjs', modules: { 'worker.mjs': { type: 'esm', contents: moduleCode.outputFiles[0].text } } },
       env: { ...Object.fromEntries(Object.entries(vars).map(([key, value]) => [key, { type: 'text', value }])),
-        STATE: { type: 'durable-object', workerName: 'oauth-proof-test', exportName: 'OAuthProofState' } },
+        STATE: { type: 'durable-object', worker: 'oauth-proof-test', exportName: 'OAuthProofState' } },
       exports: { OAuthProofState: { type: 'durable-object', storage: 'sqlite' } } },
     dev: { outboundService: { type: 'fetcher', handler: outbound } } }] });
   try { await runtime.ready; }

@@ -34,7 +34,7 @@ test('production Access verification reuses public CryptoKeys across workerd req
   const runtime = new Miniflare({
     host: '127.0.0.1', port: 0, cf: false, unsafeDevRegistryPath: registry,
     workers: [{
-      config: { type: 'worker', name: 'synthetic-access-cache', compatibilityDate: '2026-08-14',
+      config: { name: 'synthetic-access-cache', compatibilityDate: '2026-08-14',
         manifest: { mainModule: 'fixture.mjs', modules: { 'fixture.mjs': { type: 'esm', contents: bundle.outputFiles[0].text } } } },
       dev: { outboundService: { type: 'fetcher', handler: (request) => {
         if (request.method !== 'GET' || request.url !== `${issuer}/cdn-cgi/access/certs`) {

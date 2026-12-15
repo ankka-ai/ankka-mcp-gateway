@@ -33,11 +33,11 @@ test('Company change resumes its SQLite journal after restart without repeating 
   let runtime;
   const boot = () => new Miniflare({ host: '127.0.0.1', port: 0, cf: false,
     unsafeDevRegistryPath: join(directory, 'registry'), resourcePersistencePath: join(directory, 'storage'),
-    workers: [{ config: { type: 'worker', name: 'installed-removal-runtime', compatibilityDate: '2026-08-14',
+    workers: [{ config: { name: 'installed-removal-runtime', compatibilityDate: '2026-08-14',
       manifest: { mainModule: 'fixture.mjs', modules: { 'fixture.mjs': { type: 'esm', contents: bundle.outputFiles[0].text } } },
       env: { ...Object.fromEntries(Object.entries(gateway.env).filter(([key]) => key !== 'ADMIN_STATE')
         .map(([key, value]) => [key, { type: 'text', value }])),
-      ADMIN_STATE: { type: 'durable-object', workerName: 'installed-removal-runtime', exportName: 'RemovalState' } },
+      ADMIN_STATE: { type: 'durable-object', worker: 'installed-removal-runtime', exportName: 'RemovalState' } },
       exports: { RemovalState: { type: 'durable-object', storage: 'sqlite' } } },
     dev: { outboundService: { type: 'fetcher', handler: (request) => {
       assert.equal(new URL(request.url).origin, 'https://api.cloudflare.com');
