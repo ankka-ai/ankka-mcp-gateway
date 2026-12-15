@@ -792,6 +792,49 @@ describe('connector provider authorization', () => {
       method: 'POST', credentials: 'same-origin', redirect: 'error', body: JSON.stringify({ schemaVersion: 1, revision: 4, sourceId: 'source-synthetic', metaAppId }),
     }))
   })
+  it('previews the advertised permissions for a specific draft or installed source before starting authorization', async () => {
+    const preview = { schemaVersion: 1, supportedScopes: ['openid', 'tickets:read', 'tickets:write'], selectedScopes: ['openid', 'tickets:read'] }
+    const fetcher = vi.fn(async () => Response.json(preview))
+    vi.stubGlobal('fetch', fetcher)
+    const api = new HttpGatewayAdminApi()
+    const actionId = 'action_' + 'a'.repeat(32)
+    const sourceId = 'source-synthetic'
+    await expect(api.getSourcePermissions(actionId, 4, sourceId)).resolves.toEqual(preview)
+    expect(fetcher).toHaveBeenCalledWith(`/api/source-actions/${actionId}/authorize`, expect.objectContaining({
+      method: 'POST', credentials: 'same-origin', redirect: 'error', body: JSON.stringify({ schemaVersion: 1, revision: 4, sourceId, previewScopes: true }),
+    }))
+    await expect(api.getSourcePermissions(null, 5, sourceId)).resolves.toEqual(preview)
+    expect(fetcher).toHaveBeenCalledWith(`/api/sources/${sourceId}/authorize`, expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ schemaVersion: 1, revision: 5, previewScopes: true }),
+    }))
+  })
+  it('rejects unreadable, repeated, oversize or unadvertised permission choices', async () => {
+    for (const invalid of [
+      { supportedScopes: [] }, { supportedScopes: ['two scopes'] }, { supportedScopes: ['x'.repeat(257)] },
+      { supportedScopes: Array.from({ length: 101 }, (_, i) => `choice-${i}`) }, { supportedScopes: ['openid', 'openid'] },
+      { selectedScopes: ['openid', 'openid'] }, { selectedScopes: ['tickets:write'] }, { unsupported: true },
+    ]) {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ schemaVersion: 1, supportedScopes: ['openid'], selectedScopes: [], ...invalid })))
+      await expect(new HttpGatewayAdminApi().getSourcePermissions(null, 4, 'source-synthetic')).rejects.toMatchObject({ code: 'response_invalid' })
+    }
+  })
+  it('sends only selected scopes in the authorization request for a draft or reconnect', async () => {
+    const result = { schemaVersion: 1, authorizationUrl: 'https://identity.example.net/authorize?state=synthetic', expiresAt: '2026-09-19T12:05:00Z' }
+    const fetcher = vi.fn(async () => Response.json(result))
+    vi.stubGlobal('fetch', fetcher)
+    const api = new HttpGatewayAdminApi()
+    const actionId = 'action_' + 'a'.repeat(32)
+    const sourceId = 'source-synthetic'
+    const oauthScopes = ['openid', 'tickets:read', 'tickets:write']
+    await api.authorizeSource(actionId, 4, sourceId, undefined, oauthScopes)
+    expect(fetcher).toHaveBeenCalledWith(`/api/source-actions/${actionId}/authorize`, expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ schemaVersion: 1, revision: 4, sourceId, oauthScopes }),
+    }))
+    await api.reconnectSource(5, sourceId, undefined, oauthScopes)
+    expect(fetcher).toHaveBeenCalledWith(`/api/sources/${sourceId}/authorize`, expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ schemaVersion: 1, revision: 5, oauthScopes }),
+    }))
+  })
   it('starts reconnect for the exact installed source and current revision', async () => {
     const result = { schemaVersion: 1, authorizationUrl: 'https://identity.example.net/authorize?state=synthetic', expiresAt: '2026-09-19T12:05:00Z' }
     const fetcher = vi.fn(async () => Response.json(result))

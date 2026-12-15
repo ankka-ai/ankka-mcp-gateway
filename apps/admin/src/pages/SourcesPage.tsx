@@ -494,7 +494,7 @@ export function SourcesPage({ catalog = SOURCE_CATALOG }: SourcesPageProps) {
         {guidance ? <p className="mt-2 max-w-[80ch] text-sm leading-6 text-kumo-subtle">{guidance}</p> : null}
         {preflightFailed ? <p className="mt-1 break-all font-mono text-xs text-kumo-subtle">Error code: {action.failureCode}</p> : null}
         {signInPause && actionSource && action.canRenew === true && sources.applyMode === 'account_token' && shown.failureCode === 'source_connection_required' ? (
-          <SourceAuthorization actionId={action.actionId} sourceId={actionSource.id} sourceUrl={actionSource.url} revision={sources.revision} disabled={!installationEnabled || isBusy || isCheckingSourceActions} />
+          <SourceAuthorization key={`${action.actionId}-${actionSource.id}-${sources.revision}`} actionId={action.actionId} sourceId={actionSource.id} sourceUrl={actionSource.url} revision={sources.revision} disabled={!installationEnabled || isBusy || isCheckingSourceActions} />
         ) : null}
         {shown.failureCode === 'source_credential_required' && action.credentialTarget && action.state === 'recovery_required' ? (
           <ServiceTokenInstructions target={action.credentialTarget} />
@@ -736,7 +736,7 @@ export function SourcesPage({ catalog = SOURCE_CATALOG }: SourcesPageProps) {
                       <li>Come back to this page. It lists the connector’s real tools and you choose which to allow. Only those are attached.</li>
                     </ol>
                     {discovery.endpoint === 'https://mcp.gorgias.com/mcp' ? (
-                      <p className="mt-3">Gorgias authorization here is limited to reading tickets. Other Gorgias operations may be unavailable.</p>
+                      <p className="mt-3">You’ll choose individual Gorgias permissions before signing in. Ticket reads are selected by default.</p>
                     ) : null}
                     {discovery.endpoint === 'https://mcp.facebook.com/ads' ? (
                       <p className="mt-3">Meta Ads authorization here is limited to reporting. Your gateway checks Meta’s granted permissions before connecting; campaign, budget, and catalog changes are not allowed. Connect only the ad accounts you want to share with your team.</p>
@@ -788,7 +788,7 @@ export function SourcesPage({ catalog = SOURCE_CATALOG }: SourcesPageProps) {
         description="Sign in with your provider to reconnect this connector for your team." closeLabel="Close reconnect" finalFocus={false}
         title={`Reconnect ${sources.sources.find(source => source.id === reconnect?.sourceId)?.label ?? 'connector'}`}>
         {reconnect && sources.sources.filter(source => source.id === reconnect.sourceId).map(source => <div key={source.id}>
-          <SourceAuthorization actionId={null} sourceId={source.id} sourceUrl={source.url} revision={sources.revision}
+          <SourceAuthorization key={sources.revision} actionId={null} sourceId={source.id} sourceUrl={source.url} revision={sources.revision}
             disabled={isBusy || isCheckingSourceActions || sourceActions === null || sourceActionsError !== null || Boolean(blocker)} />
           {reconnect.url ? <p className="mt-4 text-sm text-kumo-subtle">Having trouble? <a className="underline underline-offset-4" href={reconnect.url} target="_blank" rel="noopener noreferrer">Open in Cloudflare</a> for manual setup.</p> : null}
         </div>)}

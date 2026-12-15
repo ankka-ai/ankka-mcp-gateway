@@ -195,8 +195,9 @@ The gateway verifies receipt ownership and exact default-disabled Portal mapping
 before starting, before exchanging the code and immediately before importing the
 new credentials. Changes to saved configuration invalidate the attempt. Reconnect
 preserves allowed tools and Team assignments. When Cloudflare exposes the previous
-requested scopes in its non-secret summary, the gateway retains them and rejects
-expanded token grants. Individual sign-in connectors use
+requested scopes in its non-secret summary, the gateway retains them unless
+you explicitly choose new permissions for Gorgias. It rejects grants beyond
+the request. Individual sign-in connectors use
 their MCP client's flow. **Open in Cloudflare** remains the manual fallback.
 **Sign in again** starts the same flow while the connection still works, so an
 operator can renew a shared sign-in before the provider ends it, for example
@@ -216,14 +217,24 @@ Redirects, secret-bearing clients and unsupported metadata are refused; the
 Cloudflare link remains available. Manual OAuth and BigQuery restrictions are
 unchanged. This does not establish compatibility for an untested provider.
 
-For the exact Gorgias MCP endpoint, this flow requests only `tickets:read` and
-advertised identity/session scopes (`openid`, `email`, `profile`, `offline`).
-Registration must not expand those scopes. Before import, the token response
-must explicitly include `tickets:read` and no unrequested scope; an omitted
-scope is refused even though OAuth can otherwise permit omission. Cloudflare
-receives only the selected scope set in the refresh configuration. Synthetic
-tests cover this restriction and restart/replay; live Gorgias enforcement and
-Cloudflare refresh still require an isolated provider canary.
+For `https://mcp.gorgias.com/mcp`, add `previewScopes: true` to either
+authorization request to read `supportedScopes` and `selectedScopes` without
+registering a client, consuming a pending attempt or changing its diagnostic.
+The picker preselects the previously requested permissions still advertised
+by Gorgias when Cloudflare supplies them. Otherwise it starts with
+`tickets:read` and available sign-in permissions (`openid`, `email`, `profile`,
+`offline`). A new advertised permission never enables a write automatically.
+
+Submit `oauthScopes` as a nonempty array of the exact permissions you chose
+instead of `previewScopes`. The gateway checks them against fresh metadata,
+refuses duplicates and sends the same selection in registration and consent.
+Older clients that omit both fields reuse the saved request or the ticket-read
+default. The token response must explicitly confirm all selected data
+permissions and contain no unrequested permission. A registration response
+that names scopes must also pass this check. Cloudflare receives only the
+selected set in the refresh configuration. The tool allowlist and Team
+assignments are unchanged. Synthetic tests cover selection, restart and
+replay. Live provider enforcement and refresh still need an isolated canary.
 
 The callback is `https://<management-hostname>/__ankka/source-oauth/callback`.
 Providers with redirect allowlists must permit that exact URL (management MCP

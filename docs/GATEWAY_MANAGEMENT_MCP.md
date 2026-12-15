@@ -353,7 +353,9 @@ the existing service-identity boundary.
 | Diagnostic says `token_exchange` | Use its HTTP status and standard `oauthError`, when recorded, to investigate the exchange. Never retain raw token responses. |
 | Provider still reports `stale` / `Preemptively needs reauth` | Cloudflare still requires authorization; this is not merely stale dashboard text. Compare the latest diagnostic and sync times before retrying. |
 
-For Gorgias, the consent page shows the requested permissions. The token
+For Gorgias, the browser handoff lets you select individual permissions
+from the provider's current list before sign-in. A tool selection does not
+grant those permissions. The consent page shows the request. The token
 response determines whether the gateway can accept the grant. Check the stage
 to distinguish a saved reconnect scope (`authorization_start`), registration
 (`client_registration`) and the grant itself (`token_response`).
@@ -361,8 +363,10 @@ to distinguish a saved reconnect scope (`authorization_start`), registration
 | Reason | What the gateway observed |
 | --- | --- |
 | `scope_omitted` | Gorgias omitted the permission list from the token response. |
-| `ticket_read_missing` | The list did not include `tickets:read`. |
-| `unrequested_write_scope` | At least one permission ended in `:write`. |
+| `ticket_read_missing` | The request included `tickets:read` but the list omitted it. |
+| `requested_scope_missing` | The list omitted another selected data permission. |
+| `unrequested_account_write` | Gorgias included `account:write` without a request for it. |
+| `unrequested_write_scope` | At least one extra permission ended in `:write`. |
 | `unrequested_offline_access` | The only extra permission was `offline_access`. The gateway requests `offline` when advertised. |
 | `unrequested_scope` | The list included another permission outside the requested set. |
 | `scope_comma_separated` or `scope_spacing_invalid` | The list contained a comma or an empty entry between spaces or at either end. |

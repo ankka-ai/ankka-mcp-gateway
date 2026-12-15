@@ -16,10 +16,10 @@ const diagnosticKey = 'ankka-mcp-gateway/source-oauth-diagnostic/v1';
 const moduleCode = await build({ entryPoints: [fileURLToPath(new URL('./source-oauth-worker.mjs', import.meta.url))],
   bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', external: ['cloudflare:workers'] });
 
-async function assertSourceOauthRestart(endpoint, { extraGrant } = {}) {
+async function assertSourceOauthRestart(endpoint, { extraGrant, oauthScopes } = {}) {
   const meta = endpoint === 'https://mcp.facebook.com/ads';
   const gateway = await pausedGateway({ endpoint, publicCatalogue: endpoint === 'https://mcp.gorgias.com/mcp' });
-  const scope = meta ? 'ads_mcp_management ads_read' : endpoint === sourceUrl ? undefined : 'openid offline tickets:read';
+  const scope = oauthScopes?.join(' ') ?? (meta ? 'ads_mcp_management ads_read' : endpoint === sourceUrl ? undefined : 'openid offline tickets:read');
   const directory = await mkdtemp(join(tmpdir(), 'ankka-source-oauth-runtime-'));
   let runtime, exchanges = 0, imports = 0;
   const trace = [];
@@ -35,7 +35,7 @@ async function assertSourceOauthRestart(endpoint, { extraGrant } = {}) {
     if (url.href === endpoint) return new Response(null, { status: 405 });
     if (url.href === `${new URL(endpoint).origin}/.well-known/oauth-protected-resource${new URL(endpoint).pathname}`) {
       const resource = { resource: endpoint, authorization_servers: [config.issuer] };
-      if (scope) resource.scopes_supported = [...scope.split(' '), meta ? 'ads_management' : 'tickets:write'];
+      if (scope) resource.scopes_supported = [...scope.split(' '), meta ? 'ads_management' : oauthScopes ? 'users:write' : 'tickets:write'];
       return Response.json(resource);
     }
     const issuer = new URL(config.issuer);
@@ -99,6 +99,7 @@ async function assertSourceOauthRestart(endpoint, { extraGrant } = {}) {
     const startInput = { schemaVersion: 1, actionId: gateway.action.actionId,
       sourceId: gateway.source.id, revision: gateway.revision, actorEmail: 'admin@example.com' };
     if (meta) startInput.metaAppId = '123456789012345';
+    if (oauthScopes) startInput.oauthScopes = oauthScopes;
     const started = await post('/source-oauth/start', startInput);
     assert.equal(started.status, 200, JSON.stringify({ response: await started.clone().json(), trace }));
     const authorization = new URL((await started.json()).authorizationUrl);
@@ -129,6 +130,9 @@ for (const endpoint of [sourceUrl, 'https://mcp.gorgias.com/mcp', 'https://mcp.f
   test(`production source OAuth consumes its SQLite attempt once across callbacks and restart: ${endpoint}`,
     () => assertSourceOauthRestart(endpoint));
 }
+
+test('Gorgias preserves only the selected scopes across restart and concurrent callbacks',
+  () => assertSourceOauthRestart('https://mcp.gorgias.com/mcp', { oauthScopes: ['openid', 'tickets:read', 'tickets:write'] }));
 
 test('production Meta OAuth records a fixed permission_check diagnostic when the grant exceeds read permissions',
   () => assertSourceOauthRestart('https://mcp.facebook.com/ads', { extraGrant: 'ads_management' }));

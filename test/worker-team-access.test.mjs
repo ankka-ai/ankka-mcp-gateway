@@ -2720,13 +2720,13 @@ const REAL_TOOLS = Object.freeze([
 const NO_HINTS = { title: null, description: null, readOnlyHint: null, destructiveHint: null, openWorldHint: null };
 
 /** The shared fixture with one more endpoint on its network: a source that answers discovery with the standard sign-in challenge. */
-function signInFixture(run, claimInput) {
+function signInFixture(run, claimInput, url = SIGN_IN_URL) {
   return fixture(async (gateway) => {
     const network = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
-      if (input instanceof Request && input.url === SIGN_IN_URL) {
+      if (input instanceof Request && input.url === url) {
         return new Response(null, { status: 401, headers: {
-          'www-authenticate': 'Bearer resource_metadata="https://signin.example.net/.well-known/oauth-protected-resource"',
+          'www-authenticate': `Bearer resource_metadata="${new URL(url).origin}/.well-known/oauth-protected-resource"`,
         } });
       }
       return network(input, init);
@@ -2735,13 +2735,13 @@ function signInFixture(run, claimInput) {
   }, claimInput);
 }
 
-async function saveSignInDraft(gateway, enabledTools = []) {
+async function saveSignInDraft(gateway, enabledTools = [], url = SIGN_IN_URL) {
   const current = await (await gateway.api('/api/sources')).json();
   const response = await gateway.api('/api/sources', { method: 'PUT', body: { schemaVersion: 1, revision: current.revision,
-    source: { label: 'Sign-in source', url: SIGN_IN_URL, authMode: 'oauth', enabledTools } } });
+    source: { label: 'Sign-in source', url, authMode: 'oauth', enabledTools } } });
   assert.equal(response.status, 200, await response.clone().text());
   const sources = await response.json();
-  return { sources, source: sources.sources.find((candidate) => candidate.url === SIGN_IN_URL) };
+  return { sources, source: sources.sources.find((candidate) => candidate.url === url) };
 }
 
 function pausedAction(gateway) {
@@ -3895,11 +3895,13 @@ test('the dashboard client accepts every answer about the management token, in e
 const OAUTH_KEY = 'ankka-mcp-gateway/source-oauth/v1';
 const OAUTH_ISSUER = 'https://identity.example.net';
 const OAUTH_CALLBACK = '/__ankka/source-oauth/callback';
+const GORGIAS_DEFAULTS = ['openid', 'email', 'profile', 'offline', 'tickets:read'];
+const GORGIAS_PROVIDER = { url: 'https://mcp.gorgias.com/mcp', scopes: [...GORGIAS_DEFAULTS, 'tickets:write', 'macros:write'] };
 
-async function sourceOauthFixture(run, before = null, cloudflare = false) {
+async function sourceOauthFixture(run, before = null, { cloudflare = false, url = SIGN_IN_URL, scopes = ['records:read'] } = {}) {
   return signInFixture(async (gateway) => {
     if (before) await before(gateway);
-    const installed = await installSignInSource(gateway);
+    const installed = await installSignInSource(gateway, { draft: await saveSignInDraft(gateway, [], url) });
     const issuer = cloudflare ? new URL(gateway.env.CF_ACCESS_ISSUER).origin : OAUTH_ISSUER;
     const network = globalThis.fetch;
     const exchanges = [], imports = [], registrations = [];
@@ -3910,8 +3912,8 @@ async function sourceOauthFixture(run, before = null, cloudflare = false) {
       const intercepted = await hook?.(request);
       if (intercepted) return intercepted;
       const path = new URL(request.url);
-      if (request.url === 'https://signin.example.net/.well-known/oauth-protected-resource') {
-        return Response.json({ resource: SIGN_IN_URL, authorization_servers: [issuer], scopes_supported: ['records:read'] });
+      if (request.url === `${new URL(url).origin}/.well-known/oauth-protected-resource`) {
+        return Response.json({ resource: url, authorization_servers: [issuer], scopes_supported: scopes });
       }
       if (request.url === `${issuer}/.well-known/oauth-authorization-server`) {
         return Response.json({ issuer, authorization_endpoint: `${issuer}/authorize`,
@@ -3955,7 +3957,7 @@ async function sourceOauthFixture(run, before = null, cloudflare = false) {
       await run({ ...gateway, installed, start, begin, finish, exchanges, imports, registrations, accessToken, refreshToken,
         oauthHook(next) { hook = next; } });
     } finally { globalThis.fetch = network; }
-  }, await portalOnlyClaim());
+  }, await portalOnlyClaim(), url);
 }
 
 async function installedOauthReconnect(gateway) {
@@ -3975,6 +3977,55 @@ async function installedOauthReconnect(gateway) {
   };
   return { start, begin, sources };
 }
+
+for (const reconnect of [false, true]) {
+  test(`Gorgias ${reconnect ? 'reconnect' : 'sign-in'} previews permissions without starting OAuth and requests only the explicit selection`, () =>
+    sourceOauthFixture(async (gateway) => {
+      const { start, sources } = reconnect ? await installedOauthReconnect(gateway) : { start: gateway.start, sources: gateway.installed.sources };
+      const post = (options = {}) => start({ body: { schemaVersion: 1, revision: sources.revision,
+        ...(!reconnect && { sourceId: gateway.installed.source.id }), ...options } });
+      const selectedScopes = reconnect ? ['tickets:read', 'macros:write'] : GORGIAS_DEFAULTS;
+      if (reconnect) {
+        const server = gateway.provider.state.servers.get(gateway.installed.serverId);
+        server.auth_config_summary = { registration_info: { scope: 'tickets:read retired:write' } };
+        await refused(await post(), 409, 'source_oauth_scope_unsupported');
+        server.auth_config_summary.registration_info.scope = selectedScopes.join(' ');
+      }
+      const preview = await post({ previewScopes: true });
+      assert.equal(preview.status, 200, await preview.clone().text());
+      assert.deepEqual(await preview.json(), { schemaVersion: 1, supportedScopes: GORGIAS_PROVIDER.scopes, selectedScopes });
+      assert.equal(preview.headers.get('set-cookie'), null);
+      assert.equal(gateway.managementStorage.snapshot(OAUTH_KEY), undefined);
+      assert.equal(gateway.registrations.length, 0);
+      const initial = await post();
+      assert.equal(initial.status, 200, await initial.clone().text());
+      assert.equal(new URL((await initial.json()).authorizationUrl).searchParams.get('scope'), selectedScopes.join(' '));
+
+      const oauthScopes = ['tickets:read', 'tickets:write'];
+      const explicit = await post({ oauthScopes });
+      assert.equal(explicit.status, 200, await explicit.clone().text());
+      const url = new URL((await explicit.json()).authorizationUrl);
+      assert.equal(url.searchParams.get('scope'), oauthScopes.join(' '));
+      // Opening another permission preview must leave the outstanding callback usable.
+      assert.equal((await post({ previewScopes: true })).status, 200);
+      assert.deepEqual(gateway.registrations.map(item => item.scope), [selectedScopes.join(' '), oauthScopes.join(' ')]);
+      gateway.oauthHook(request => request.url === `${OAUTH_ISSUER}/token`
+        ? Response.json({ access_token: gateway.accessToken, token_type: 'Bearer', scope: oauthScopes.join(' ') }) : undefined);
+      const finished = await gateway.finish({ url, cookie: explicit.headers.get('set-cookie').split(';')[0] });
+      assert.equal(finished.headers.get('location'), `${MANAGEMENT_ORIGIN}/sources?source_oauth=${reconnect ? 'reconnected' : 'connected'}`);
+      assert.equal(gateway.imports.length, 1);
+      assert.deepEqual(JSON.parse(gateway.imports[0].auth_credentials).config.scopes_supported, oauthScopes);
+    }, null, GORGIAS_PROVIDER));
+}
+
+test('other providers refuse Gorgias permission selection and preview', () => sourceOauthFixture(async (gateway) => {
+  for (const options of [{ previewScopes: true }, { oauthScopes: ['records:read'] }]) {
+    const response = await gateway.start({ body: { schemaVersion: 1, revision: gateway.installed.sources.revision,
+      sourceId: gateway.installed.source.id, ...options } });
+    assert.equal(response.status, 400);
+  }
+  assert.equal(gateway.registrations.length, 0);
+}));
 
 for (const reconnect of [false, true]) {
   test(`Cloudflare callback preflight protects ${reconnect ? 'reconnect' : 'initial sign-in'} before DCR and retries after repair`, async () => {
@@ -4000,7 +4051,7 @@ for (const reconnect of [false, true]) {
       assert.equal((await start()).status, 200);
       assert.equal(reads, 2);
       assert.deepEqual(gateway.registrations[0].redirect_uris, [callback]);
-    }, null, true);
+    }, null, { cloudflare: true });
   });
 }
 
@@ -4023,7 +4074,7 @@ test('callback preflight does not block unknown configurations and uses the most
       gateway.oauthHook(request => new URL(request.url).pathname.endsWith('/access/apps') ? response() : undefined);
       assert.equal((await gateway.start()).status, 200);
     }
-  }, null, true);
+  }, null, { cloudflare: true });
 });
 
 test('installed source OAuth reconnect preserves ownership, allowed tools and team access with single-use PKCE', async () => {
@@ -5045,6 +5096,42 @@ test('management MCP rejects unassigned callers, other audiences, drift, cross-o
   application.destinations.push({ type: 'public', uri: 'foreign.example.net/mcp' });
   assert.equal((await managementRpc(gateway, 'tools/list', {})).response.status, 401);
 }));
+
+test('management MCP offers Gorgias writes unchecked and submits only the current, validated selection', () => sourceOauthFixture(async (gateway) => {
+  const actionId = gateway.installed.action.actionId;
+  const prepared = await managementRpc(gateway, 'tools/call', { name: 'authorize_mcp_source', arguments: { actionId } });
+  const { authorizationUrl } = prepared.body.result.structuredContent.result;
+  const headers = await gateway.headers(ADMIN, MANAGEMENT_AUDIENCE);
+  const page = await worker.fetch(new Request(authorizationUrl, { headers }), gateway.env);
+  assert.equal(page.status, 200, await page.clone().text());
+  const form = await page.text();
+  const revision = gateway.installed.sources.revision;
+  assert.match(form, /<form method="post"/iu);
+  assert.ok(form.includes(`name="revision" value="${revision}"`));
+  assert.match(form, /<input type="checkbox" name="scope" value="tickets:read" checked/u);
+  assert.match(form, /<input type="checkbox" name="scope" value="tickets:write"[^>]*>/u);
+  assert.doesNotMatch(form, /value="tickets:write"[^>]*checked/u);
+  const post = (body, type = 'application/x-www-form-urlencoded') => worker.fetch(new Request(authorizationUrl, {
+    method: 'POST', body, headers: { ...headers, 'content-type': type },
+  }), gateway.env);
+  const choice = 'scope=tickets%3Aread&scope=tickets%3Awrite';
+  const valid = `${choice}&revision=${revision}`;
+  assert.equal((await post(valid, 'application/json')).status, 400);
+  assert.equal((await post(choice)).status, 400);
+  assert.equal((await post(`revision=${revision}`)).status, 400);
+  assert.equal((await post(`${choice}&revision=${revision + 1}`)).status, 409);
+  for (const extra of ['tickets%3Awrite', 'unknown%3Awrite']) {
+    await refused(await post(`${valid}&scope=${extra}`), 409, 'source_oauth_scope_unsupported');
+  }
+  assert.equal(gateway.registrations.length, 0);
+  assert.equal(gateway.managementStorage.snapshot(OAUTH_KEY), undefined);
+  const started = await post(valid);
+  assert.equal(started.status, 200, await started.clone().text());
+  const link = /<a href="([^"]+)" rel="noreferrer">Continue to provider<\/a>/u.exec(await started.text());
+  const authorization = new URL(link[1].replaceAll('&amp;', '&'));
+  assert.equal(authorization.searchParams.get('scope'), 'tickets:read tickets:write');
+  assert.deepEqual(gateway.registrations.map(item => item.scope), ['tickets:read tickets:write']);
+}, installManagementSource, GORGIAS_PROVIDER));
 
 test('management MCP hands provider consent to the browser and reads sanitized registration diagnostics', () => sourceOauthFixture(async (gateway) => {
   const actionId = gateway.installed.action.actionId;
