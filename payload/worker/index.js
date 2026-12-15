@@ -6127,7 +6127,22 @@ function sourceOauthScopes(sourceUrl, supported) {
   return GORGIAS_TICKET_SCOPES.filter((scope) => supported.includes(scope));
 }
 
-function verifySourceOauthScope(sourceUrl, scope, requested) {
+// Classify the refusal without retaining any provider-supplied scope names.
+// A separator hint is diagnostic only. Never repair or infer a grant.
+function gorgiasScopeRefusal(scope, requested) {
+  if (scope === undefined) return 'scope_omitted';
+  if (!oauthText(scope, 4096)) return 'invalid_scope';
+  if (scope.includes(',')) return 'scope_comma_separated';
+  const granted = scope.split(' ');
+  if (granted.includes('')) return 'scope_spacing_invalid';
+  if (granted.some((value) => value.endsWith(':write'))) return 'unrequested_write_scope';
+  if (!granted.includes('tickets:read')) return 'ticket_read_missing';
+  const extra = granted.filter((value) => !GORGIAS_TICKET_SCOPES.includes(value) || !requested.includes(value));
+  if (extra.length === 1 && extra[0] === 'offline_access') return 'unrequested_offline_access';
+  return extra.length ? 'unrequested_scope' : null;
+}
+
+function verifySourceOauthScope(sourceUrl, scope, requested, stage = 'client_registration') {
   if (sourceUrl === META_ADS_MCP_URL) {
     if (!oauthText(scope, 4096)) sourceOauthFailure('source_oauth_scope_unsupported');
     const granted = scope.split(' ');
@@ -6136,12 +6151,8 @@ function verifySourceOauthScope(sourceUrl, scope, requested) {
     return;
   }
   if (sourceUrl !== GORGIAS_MCP_URL) return;
-  if (!oauthText(scope, 4096)) sourceOauthFailure('source_oauth_scope_unsupported');
-  const granted = scope.split(' ');
-  if (!granted.includes('tickets:read') || granted.some((value) =>
-    !GORGIAS_TICKET_SCOPES.includes(value) || !requested.includes(value))) {
-    sourceOauthFailure('source_oauth_scope_unsupported');
-  }
+  const reason = gorgiasScopeRefusal(scope, requested);
+  if (reason) sourceOauthDiagnosticFailure(stage, reason, stage === 'token_response' ? 200 : null, 'source_oauth_scope_unsupported');
 }
 
 async function metaAdsGrantedScope(accessToken) {
@@ -6365,7 +6376,7 @@ async function startSourceOauth(storage, env, input) {
   const scope = context.scope ?? discovered.scope;
   if (context.scope !== undefined) {
     config.scopes_supported = scope ? scope.split(' ') : [];
-    verifySourceOauthScope(context.source.url, scope, config.scopes_supported);
+    verifySourceOauthScope(context.source.url, scope, config.scopes_supported, 'authorization_start');
   }
   const origin = `https://${parseManagementEnvironment(env).managementHostname}`;
   const redirectUri = `${origin}${input.remote ? `${MANAGEMENT_MCP_PATH}/oauth/callback` : SOURCE_OAUTH_CALLBACK}`;
@@ -6440,7 +6451,7 @@ async function finishSourceOauth(storage, env, input) {
     if (confirmedScope !== undefined) verifySourceOauthScope(context.source.url, confirmedScope, attempt.config.scopes_supported);
     confirmedScope = await metaAdsGrantedScope(response.access_token);
   }
-  verifySourceOauthScope(context.source.url, confirmedScope, attempt.config.scopes_supported);
+  verifySourceOauthScope(context.source.url, confirmedScope, attempt.config.scopes_supported, 'token_response');
   if (attempt.actionId === null && confirmedScope !== undefined) verifyReconnectScope(context.source.url, confirmedScope, attempt.config.scopes_supported);
   const tokens = { access_token: response.access_token, token_type: 'Bearer' };
   for (const key of ['refresh_token', 'expires_in']) if (response[key] !== undefined) tokens[key] = response[key];
@@ -8322,7 +8333,7 @@ export class AdminState {
           const diagnostic = error instanceof SourceDiscoveryError && error.diagnostic;
           // Source discovery codes are fixed literals, never provider text.
           const code = error instanceof SourceDiscoveryError ? error.code : 'source_oauth_unavailable';
-          await record(diagnostic && ['discovery', 'client_registration', 'token_exchange', 'token_response', 'permission_check', 'authorization_callback', 'credential_import'].includes(diagnostic.stage)
+          await record(diagnostic && ['authorization_start', 'discovery', 'client_registration', 'token_exchange', 'token_response', 'permission_check', 'authorization_callback', 'credential_import'].includes(diagnostic.stage)
             ? diagnostic : { stage: url.pathname.endsWith('/start') ? 'authorization_start' : 'authorization_callback',
               reason: code, status: 'failed', httpStatus: null });
           return sourceToolsRefusal(error instanceof SourceDiscoveryError ? error.status : 502, code);

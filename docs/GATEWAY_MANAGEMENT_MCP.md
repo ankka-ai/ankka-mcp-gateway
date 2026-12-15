@@ -348,10 +348,29 @@ the existing service-identity boundary.
 | Provider consent reports an invalid nonce | Failure is on the provider consent endpoint. Do not replay the consent URL; a fresh attempt in the same browser can distinguish an old session from a recurring issue. |
 | Gateway reports authorization failure; diagnostic says `authorization_callback` | Use the fixed `reason` when present, such as `attempt_expired`, `attempt_mismatch`, `issuer_mismatch` or `source_changed`, or a refusal code: `source_oauth_scope_unsupported` for a refused scope, `source_oauth_unavailable` typically when the gateway could not re-read or match the Cloudflare source record. Older releases record only this broad stage, which cannot establish the cause. |
 | Diagnostic says `permission_check` | With reason `scope_unsupported`, the provider's permission read succeeded but the grant was refused; see [Meta Ads](META_ADS.md). Without a reason, the permission read itself failed; inspect the HTTP status. |
-| Diagnostic says `token_response` | The exchange returned HTTP 200, but a credential field failed validation. The fixed `reason` names the field without retaining its value. |
+| Diagnostic says `token_response` | The exchange succeeded, but a credential field failed validation. For Gorgias, see the fixed permission reasons below. |
 | Diagnostic says `credential_import` with `provider_rejected` | Cloudflare rejected or did not confirm credential import; inspect the recorded HTTP status before retrying. |
 | Diagnostic says `token_exchange` | Use its HTTP status and standard `oauthError`, when recorded, to investigate the exchange. Never retain raw token responses. |
 | Provider still reports `stale` / `Preemptively needs reauth` | Cloudflare still requires authorization; this is not merely stale dashboard text. Compare the latest diagnostic and sync times before retrying. |
+
+For Gorgias, the consent page shows the requested permissions. The token
+response determines whether the gateway can accept the grant. Check the stage
+to distinguish a saved reconnect scope (`authorization_start`), registration
+(`client_registration`) and the grant itself (`token_response`).
+
+| Reason | What the gateway observed |
+| --- | --- |
+| `scope_omitted` | Gorgias omitted the permission list from the token response. |
+| `ticket_read_missing` | The list did not include `tickets:read`. |
+| `unrequested_write_scope` | At least one permission ended in `:write`. |
+| `unrequested_offline_access` | The only extra permission was `offline_access`. The gateway requests `offline` when advertised. |
+| `unrequested_scope` | The list included another permission outside the requested set. |
+| `scope_comma_separated` or `scope_spacing_invalid` | The list contained a comma or an empty entry between spaces or at either end. |
+| `invalid_scope` | The field was empty, too long, the wrong type or contained a control character. |
+
+The gateway reports one fixed reason and discards the refused response before
+credential import. It never infers a permission from the consent screen or
+stores the returned list in the diagnostic.
 
 For an operator-authorized API compatibility change, Cloudflare supports a
 configuration rule in the zone's `http_config_settings` phase with action
