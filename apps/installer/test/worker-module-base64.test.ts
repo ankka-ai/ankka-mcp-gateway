@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 
-import { decodeWorkerModuleBase64 } from '../src/worker-module-base64';
+import { bytesToBase64, decodeWorkerModuleBase64 } from '../src/worker-module-base64';
 
 const MAXIMUM = 8 * 1024 * 1024;
 
@@ -11,8 +11,15 @@ describe('canonical Worker module base64', () => {
     ['YWI=', [97, 98]],
     ['YWJj', [97, 98, 99]],
     ['+/8=', [251, 255]],
-  ])('decodes canonical padding and alphabet: %s', (value, bytes) => {
+  ])('uses canonical padding and alphabet: %s', (value, bytes) => {
+    expect(bytesToBase64(new Uint8Array(bytes))).toBe(value);
     expect(decodeWorkerModuleBase64(value, MAXIMUM)).toEqual(new Uint8Array(bytes));
+  });
+
+  it('encodes only the selected bytes across a chunk boundary', () => {
+    const binary = '\x00\x01\xfe\xff'.repeat(8193);
+    const bytes = Uint8Array.from(`x${binary}y`, (character) => character.charCodeAt(0));
+    expect(bytesToBase64(bytes.subarray(1, -1))).toBe(btoa(binary));
   });
 
   it.each([

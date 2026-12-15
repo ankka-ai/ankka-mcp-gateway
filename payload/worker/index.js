@@ -145,30 +145,28 @@ function teamContext(context) {
   }
 }
 
-function teamMembers(values, context) {
+function teamMembers(values, context, priorDashboard) {
   if (!Array.isArray(values) || values.length === 0) teamFail();
   const emails = new Set();
+  const admins = new Set(context.adminEmails);
   const members = [];
   for (const value of values) {
     const keys = ['email', 'sourceIds'];
-    if (teamRecord(value) && Object.hasOwn(value, 'dashboardAccess')) keys.push('dashboardAccess');
-    if (teamRecord(value) && Object.hasOwn(value, 'allSources')) keys.push('allSources');
-    if (Object.hasOwn(value ?? {}, 'allSources') && !isBoolean(value.allSources)) teamFail();
-    if (!teamKeys(value, keys) || (Object.hasOwn(value, 'dashboardAccess') && !isBoolean(value.dashboardAccess)) || !Array.isArray(value.sourceIds) ||
-        value.sourceIds.length > TEAM_MAX_SOURCES) teamFail();
+    const hasDashboard = Object.hasOwn(value ?? {}, 'dashboardAccess');
+    const hasAllSources = Object.hasOwn(value ?? {}, 'allSources');
+    if (hasDashboard) keys.push('dashboardAccess');
+    if (hasAllSources) keys.push('allSources');
+    if (!teamKeys(value, keys) || (hasDashboard && !isBoolean(value.dashboardAccess)) ||
+        (hasAllSources && !isBoolean(value.allSources))) teamFail();
     const email = teamEmail(value.email);
     if (emails.has(email)) teamFail();
     emails.add(email);
-    const sourceIds = [];
-    for (const id of value.sourceIds) {
-      if (!teamText(id) || context.sources.get(id)?.installed !== true) teamFail();
-      sourceIds.push(id);
-    }
-    if (new Set(sourceIds).size !== sourceIds.length) teamFail();
-    if (context.adminEmails.includes(email) && value.dashboardAccess === false) teamFail('team_access_admin_required');
-    const member = { email, sourceIds: sourceIds.sort(teamCompare) };
+    const member = { email, sourceIds: teamSourceIds(value.sourceIds, context) };
     if (value.allSources === true) member.allSources = true;
-    if (Object.hasOwn(value, 'dashboardAccess') && !context.adminEmails.includes(email)) member.dashboardAccess = value.dashboardAccess;
+    if (admins.has(email)) {
+      if (value.dashboardAccess === false) teamFail('team_access_admin_required');
+    } else if (hasDashboard) member.dashboardAccess = value.dashboardAccess;
+    else if (priorDashboard?.has(email)) member.dashboardAccess = true;
     members.push(member);
   }
   if (context.adminEmails.some((email) => !emails.has(email))) teamFail('team_access_admin_required');
@@ -382,13 +380,18 @@ export function normalizeTeamAccessRequest(value, context) {
       value.schemaVersion !== 1 || !Number.isSafeInteger(value.expectedRevision) ||
       value.expectedRevision < 0) teamFail();
   if (value.expectedRevision !== current.revision) teamFail('team_access_revision_conflict');
+  // Match omitted dashboardAccess by normalized email without scanning the
+  // saved roster for every incoming member. Explicit choices take precedence.
+  const priorDashboard = new Set();
+  if (context.currentMembers != null && !Array.isArray(context.currentMembers)) teamFail('team_access_invalid_state');
+  for (const prior of context.currentMembers ?? []) {
+    if (!teamRecord(prior)) teamFail('team_access_invalid_state');
+    if (prior.dashboardAccess === true) priorDashboard.add(prior.email);
+  }
   const normalized = {
     schemaVersion: 1,
     expectedRevision: current.revision,
-    members: teamMembers(Array.isArray(value.members) ? value.members.map(member =>
-      teamRecord(member) && !Object.hasOwn(member, 'dashboardAccess') &&
-      context.currentMembers?.some(prior => prior.email === teamEmail(member.email) && prior.dashboardAccess === true)
-        ? { ...member, dashboardAccess: true } : member) : value.members, current),
+    members: teamMembers(value.members, current, priorDashboard),
   };
   if (Object.hasOwn(value, 'teams')) normalized.teams = teamDefinitions(value.teams, current);
   if (Object.hasOwn(value, 'agents')) normalized.agents = teamAgents(value.agents, { ...current, serviceActor: context.serviceActor ?? null });
@@ -919,14 +922,10 @@ const PUBLIC_HEADERS = Object.freeze({
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
 });
-const OBJECT_TAG = Object.prototype.toString;
-
-function hasPrimitiveTag(value, tag) {
-  return Object(value) !== value && OBJECT_TAG.call(value) === tag;
-}
 
 function isText(value) {
-  return hasPrimitiveTag(value, '[object String]');
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The JSON boundary needs a primitive string check without boxing every value.
+  return typeof value === 'string';
 }
 
 function hasControlCharacter(value) {
@@ -937,12 +936,8 @@ function hasControlCharacter(value) {
   return false;
 }
 
-function isFiniteNumber(value) {
-  return hasPrimitiveTag(value, '[object Number]') && Number.isFinite(value);
-}
-
 function isBoolean(value) {
-  return hasPrimitiveTag(value, '[object Boolean]');
+  return value === true || value === false;
 }
 
 function isReference(value) {
@@ -966,10 +961,12 @@ function isRecord(value) {
   if (value === null || !isObjectReference(value) || Array.isArray(value)) return false;
   try {
     if (Object.getPrototypeOf(value) !== Object.prototype) return false;
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    return Object.values(descriptors).every((descriptor) => (
-      descriptor.enumerable === true && 'value' in descriptor
-    ));
+    // Check the same own string keys without building a second record of
+    // descriptors. Hidden properties and getters must still fail closed.
+    return Object.getOwnPropertyNames(value).every((key) => {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      return descriptor?.enumerable === true && 'value' in descriptor;
+    });
   } catch {
     return false;
   }
@@ -983,7 +980,7 @@ function exactKeys(value, expected) {
 }
 
 function isPlainData(value, seen = new Set()) {
-  if (value === null || isBoolean(value) || isText(value) || isFiniteNumber(value)) return true;
+  if (value === null || isBoolean(value) || isText(value) || Number.isFinite(value)) return true;
   if (!isObjectReference(value) || seen.has(value)) return false;
   seen.add(value);
   if (Array.isArray(value)) return value.every((entry) => isPlainData(entry, seen));
@@ -991,11 +988,22 @@ function isPlainData(value, seen = new Set()) {
   return Object.values(value).every((entry) => isPlainData(entry, seen));
 }
 
+// Without a reviver JSON.parse can only produce plain, acyclic data. Numeric
+// literals can still overflow to infinity, including in unused nested fields.
+function parseFiniteJson(text) {
+  function finite(value) {
+    if (Array.isArray(value)) return value.every(finite);
+    if (isReference(value)) return Object.values(value).every(finite);
+    return value !== Infinity && value !== -Infinity;
+  }
+  const parsed = JSON.parse(text);
+  return finite(parsed) ? parsed : null;
+}
+
 function canonicalJson(value) {
-  if (value === null || isBoolean(value) || isText(value)) {
+  if (value === null || isBoolean(value) || isText(value) || Number.isFinite(value)) {
     return JSON.stringify(value);
   }
-  if (isFiniteNumber(value)) return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (isRecord(value)) {
     return `{${Object.keys(value)
@@ -1083,12 +1091,11 @@ function exactSortedUniqueStrings(value, parser, maximum = Infinity, minimum = 0
   const parsed = [];
   for (const entry of value) {
     const item = parser(entry);
-    if (item === null) return null;
+    // Require strict ordering after normalization, so duplicates also fail.
+    if (item === null || (parsed.length > 0 && compareText(parsed.at(-1), item) >= 0)) return null;
     parsed.push(item);
   }
-  const sorted = [...new Set(parsed)].sort(compareText);
-  if (sorted.length !== parsed.length || canonicalJson(sorted) !== canonicalJson(parsed)) return null;
-  return Object.freeze(sorted);
+  return Object.freeze(parsed);
 }
 
 function canonicalBase64Url32(value) {
@@ -2147,8 +2154,7 @@ async function readBoundedProviderJson(response, signal) {
       offset += chunk.byteLength;
     }
     try {
-      const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-      return isPlainData(parsed) ? parsed : null;
+      return parseFiniteJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     } catch {
       return null;
     } finally {
@@ -3235,24 +3241,28 @@ function toolName(value) {
   return isText(value) && TOOL.test(value) ? value : null;
 }
 
+function validToolAlias(value) {
+  return isText(value) && value.length <= 40 && /^[a-zA-Z0-9]+([_-][a-zA-Z0-9]+)*$/.test(value);
+}
+
 // Portal presentation overrides are keyed by the original allowlisted name.
 // They never authorize another tool or change upstream credentials.
 function safeToolMetadata(value, enabledTools) {
   if (!Array.isArray(value) || value.length > MAX_ENABLED_TOOLS_PER_SOURCE) return null;
+  if (!value.length) return Object.freeze([]);
+  const enabled = new Set(enabledTools);
   const entries = [];
   const names = new Set();
   const aliases = new Set();
   for (const entry of value) {
-    if (!isRecord(entry) || !exactKeys(entry, ['name',
-      ...(Object.hasOwn(entry, 'alias') ? ['alias'] : []),
-      ...(Object.hasOwn(entry, 'description') ? ['description'] : [])]) ||
-      !toolName(entry.name) || !enabledTools.includes(entry.name) || names.has(entry.name) ||
+    if (!isRecord(entry) || !Object.hasOwn(entry, 'name') ||
+      Object.keys(entry).some((key) => !['name', 'alias', 'description'].includes(key)) ||
+      !toolName(entry.name) || !enabled.has(entry.name) || names.has(entry.name) ||
       (!Object.hasOwn(entry, 'alias') && !Object.hasOwn(entry, 'description'))) return null;
-    if (Object.hasOwn(entry, 'alias') && (!isText(entry.alias) || entry.alias.length > 40 ||
-        !/^[a-zA-Z0-9]+([_-][a-zA-Z0-9]+)*$/.test(entry.alias) ||
-        aliases.has(entry.alias) || enabledTools.some((name) => name !== entry.name && name === entry.alias))) return null;
+    if (Object.hasOwn(entry, 'alias') && (!validToolAlias(entry.alias) || aliases.has(entry.alias) ||
+        (entry.alias !== entry.name && enabled.has(entry.alias)))) return null;
     if (Object.hasOwn(entry, 'description') && (!isText(entry.description) || entry.description.length < 1 || entry.description.length > 2000 ||
-        entry.description.trim() !== entry.description || [...entry.description].some((char) => (char.charCodeAt(0) < 32 && !['\n', '\r', '\t'].includes(char)) || char.charCodeAt(0) === 127))) return null;
+        entry.description.trim() !== entry.description || hasControlCharacter(entry.description.replace(/[\r\n\t]/gu, '')))) return null;
     names.add(entry.name);
     if (entry.alias) aliases.add(entry.alias);
     entries.push(Object.freeze({ ...entry }));
@@ -3272,28 +3282,39 @@ function sourceDisplayName(source) {
 // retries deterministic and clearing Company restore upstream inheritance.
 function safeCompanyDescriptions(value, enabledTools = null) {
   if (!Array.isArray(value) || value.length > MAX_ENABLED_TOOLS_PER_SOURCE) return null;
+  const enabled = enabledTools && new Set(enabledTools);
   const names = new Set();
   for (const entry of value) {
     if (!exactKeys(entry, ['name', 'description']) || !toolName(entry.name) ||
-        (enabledTools && !enabledTools.includes(entry.name)) || names.has(entry.name) ||
+        (enabled && !enabled.has(entry.name)) || names.has(entry.name) ||
         !isText(entry.description) || entry.description.length > 65_536) return null;
     names.add(entry.name);
   }
   return Object.freeze(value.map((entry) => Object.freeze({ ...entry })).sort((a, b) => compareText(a.name, b.name)));
 }
 
+// Index once per catalogue. Saved names are unique, but for upstream
+// overrides keep the first match if the provider repeats a name.
+function toolsByName(tools) {
+  const byName = new Map();
+  for (const tool of tools) {
+    if (!byName.has(tool.name)) byName.set(tool.name, tool);
+  }
+  return byName;
+}
+
 function captureCompanyDescriptions(source, server, installed = false) {
   const failure = sourceConnectionFailure(server, source);
   if ((failure && !(installed && failure === 'source_tools_mismatch')) ||
-      (server.updated_tools != null && (!Array.isArray(server.updated_tools) || server.updated_tools.some((entry) => !isRecord(entry)))) ||
-      new Set(server.tools.map((entry) => entry.name)).size !== server.tools.length) return null;
+      (server.updated_tools != null && (!Array.isArray(server.updated_tools) || server.updated_tools.some((entry) => !isRecord(entry))))) return null;
+  const tools = toolsByName(server.tools);
+  if (tools.size !== server.tools.length) return null;
+  const overrides = server.updated_tools && toolsByName(server.updated_tools);
   // An installed source keeps approval for removed tools, but there is no
   // current upstream description to capture for those names.
-  return safeCompanyDescriptions(source.enabledTools.map((name) => {
-    const tool = server.tools.find((entry) => entry.name === name);
-    const override = server.updated_tools?.find((entry) => entry.name === name);
-    return { name, description: override?.description ?? tool?.description ?? '' };
-  }), source.enabledTools);
+  return safeCompanyDescriptions(source.enabledTools.map((name) => ({
+    name, description: overrides?.get(name)?.description ?? tools.get(name)?.description ?? '',
+  })), source.enabledTools);
 }
 
 function withCompany(source, company, descriptions) {
@@ -3308,11 +3329,13 @@ function withCompany(source, company, descriptions) {
 }
 
 function portalTools(source) {
+  const overrides = source.toolMetadata && toolsByName(source.toolMetadata);
+  const descriptions = source.companyDescriptions && toolsByName(source.companyDescriptions);
   return source.enabledTools.map((name) => {
-    const metadata = source.toolMetadata?.find((entry) => entry.name === name);
+    const metadata = overrides?.get(name);
     const tool = { name, enabled: true, ...metadata };
     if (source.company) {
-      const description = metadata?.description ?? source.companyDescriptions?.find((entry) => entry.name === name)?.description ?? '';
+      const description = metadata?.description ?? descriptions?.get(name)?.description ?? '';
       tool.description = `Company: ${JSON.stringify(source.company)}.${description ? `\n\n${description}` : ''}`;
     }
     return Object.freeze(tool);
@@ -3384,6 +3407,12 @@ function safeManagedSource(value) {
   return Object.freeze(parsedSource);
 }
 
+// For validated source records, sorting object keys changes the canonical
+// bytes but never their length. Only the length matters for the storage cap.
+function sourceRecordFits(record) {
+  return new TextEncoder().encode(JSON.stringify(record)).byteLength <= MANAGEMENT_SOURCES_LIMIT_BYTES;
+}
+
 export function safeManagementSources(value) {
   if (!exactKeys(value, ['schemaVersion', 'revision', 'applyMode', 'sources']) ||
       value.schemaVersion !== 1 || !Number.isSafeInteger(value.revision) || value.revision < 1 ||
@@ -3400,10 +3429,7 @@ export function safeManagementSources(value) {
     applyMode: 'oauth_per_action',
     sources: Object.freeze(sources),
   });
-  if (new TextEncoder().encode(canonicalJson(record)).byteLength > MANAGEMENT_SOURCES_LIMIT_BYTES) {
-    return null;
-  }
-  return record;
+  return sourceRecordFits(record) ? record : null;
 }
 
 export function managementSourcesInstallProjectionFits(record) {
@@ -3413,7 +3439,7 @@ export function managementSourcesInstallProjectionFits(record) {
     revision: Number.MAX_SAFE_INTEGER,
     sources: record.sources.map((source) => ({ ...source, status: 'installed' })),
   };
-  return new TextEncoder().encode(canonicalJson(projected)).byteLength <= MANAGEMENT_SOURCES_LIMIT_BYTES;
+  return sourceRecordFits(projected);
 }
 
 async function initialManagementSources(status) {
@@ -4213,7 +4239,7 @@ function normalizedPortalMappings(value) {
       const metadata = { name: tool.name };
       if (alias != null) metadata.alias = alias;
       if (description != null) metadata.description = description;
-      if (alias != null && !safeToolMetadata([{ name: tool.name, alias }], [tool.name])) return null;
+      if (alias != null && !validToolAlias(alias)) return null;
       if (description != null && (!isText(description) || description.length > 66_000)) return null;
       tools.push(Object.freeze({ ...metadata, enabled: true }));
     }
@@ -4249,6 +4275,11 @@ function serviceTokenMissing(server) {
     ['required', 'stale'].includes(server.authentication_status);
 }
 
+function offersAllTools(tools, enabledTools) {
+  const names = new Set(tools.map(tool => tool.name));
+  return enabledTools.every(name => names.has(name));
+}
+
 function sourceConnectionFailure(server, source) {
   if (source.authMode === ACCESS_SERVICE_MODE && serviceTokenMissing(server)) return 'source_credential_required';
   if (!isRecord(server)) return 'source_sync_required';
@@ -4257,8 +4288,7 @@ function sourceConnectionFailure(server, source) {
       server.tools.some((tool) => !isRecord(tool) || !toolName(tool.name))) return 'source_sync_required';
   // Nothing chosen is never a reason to attach: the installation waits here.
   if (source.enabledTools.length === 0) return 'source_tools_required';
-  const names = new Set(server.tools.map((tool) => tool.name));
-  return source.enabledTools.every((name) => names.has(name)) ? null : 'source_tools_mismatch';
+  return offersAllTools(server.tools, source.enabledTools) ? null : 'source_tools_mismatch';
 }
 
 /**
@@ -4306,14 +4336,31 @@ function availablePortalMappings(value, mappings, requiredServerId = null) {
   });
 }
 
+// Normalized tool overrides and Portal entries contain only strings and
+// booleans. Compare every field, including the presence of optional overrides.
+function sameTool(left, right) {
+  if (!right) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length &&
+    keys.every(key => Object.hasOwn(right, key) && left[key] === right[key]);
+}
+
+function sameTools(left, right) {
+  return left.length === right.length && left.every((tool, index) => sameTool(tool, right[index]));
+}
+
 function portalExact(value, control, mappings, requiredServerId = null) {
   const observed = normalizedPortalMappings(value);
-  if (!portalStaticMatches(value, control) || !observed) return false;
+  if (!portalStaticMatches(value, control) || !observed || observed.length !== mappings.length) return false;
   const expected = availablePortalMappings(value, mappings, requiredServerId).map((mapping) => ({
     ...mapping,
     updated_tools: [...mapping.updated_tools].sort((left, right) => compareText(left.name, right.name)),
   })).sort((left, right) => compareText(left.server_id, right.server_id));
-  return canonicalJson(observed) === canonicalJson(expected);
+  return observed.every((mapping, index) => {
+    const approved = expected[index];
+    return mapping.server_id === approved.server_id && mapping.default_disabled === approved.default_disabled &&
+      mapping.on_behalf === approved.on_behalf && sameTools(mapping.updated_tools, approved.updated_tools);
+  });
 }
 
 // Attaching one server must not restore tools omitted from another, even when
@@ -4346,7 +4393,7 @@ function portalWithinToolApproval(value, control, mappings, requiredServerId = n
     const expected = mappings.find((entry) => entry.server_id === mapping.server_id);
     if (!expected || mapping.default_disabled !== expected.default_disabled || mapping.on_behalf !== expected.on_behalf) return false;
     const approved = new Map(expected.updated_tools.map((tool) => [tool.name, tool]));
-    return mapping.updated_tools.every((tool) => approved.has(tool.name) && canonicalJson(tool) === canonicalJson(approved.get(tool.name)));
+    return mapping.updated_tools.every((tool) => sameTool(tool, approved.get(tool.name)));
   });
 }
 
@@ -4976,7 +5023,8 @@ async function readInstalledSourceCatalogue(env, control, serverId, source) {
   // must not depend on Cloudflare having refreshed an older tools/list response.
   if (source?.id === MANAGEMENT_SOURCE_ID) {
     if (source.url !== managementSourceUrl(env)) return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
-    return { ...syncedSourceCatalogue({ status: 'ready', tools: managementToolDefinitions(env) }), catalogueSource: 'gateway' };
+    const catalogue = syncedSourceCatalogue({ status: 'ready', tools: managementToolDefinitions(env) });
+    return { catalogue: { ...catalogue, catalogueSource: 'gateway' }, server: null };
   }
   const server = await providerCall(
     `/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/servers/${encodeURIComponent(serverId)}`,
@@ -4986,7 +5034,9 @@ async function readInstalledSourceCatalogue(env, control, serverId, source) {
   if (server.status !== 'ok' || !isRecord(server.result) || server.result.id !== serverId) {
     return sourceToolsRefusal(502, 'source_catalogue_unavailable');
   }
-  return syncedSourceCatalogue(server.result);
+  // A Company edit needs full descriptions from this same read. Keep the
+  // provider response separate from the catalogue shown to the operator.
+  return { catalogue: syncedSourceCatalogue(server.result), server: server.result };
 }
 
 /** Refresh only the receipt-owned built-in server, before changing any tool permissions. */
@@ -5057,9 +5107,9 @@ async function readInstalledSourceTools(storage, env, sourceId, actorEmail) {
   if (source.status !== 'installed') return sourceToolsRefusal(409, 'source_tools_unavailable');
   const serverId = control.sourceOwnership.find((entry) => entry.sourceId === source.id)?.resources[0]?.provider?.id;
   if (!safeProviderId(serverId)) return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
-  const catalogue = await readInstalledSourceCatalogue(env, control, serverId, source);
-  if (catalogue instanceof Response) return catalogue;
-  return installedSourceToolsView(source, sources, offeredInstalledCatalogue(source, catalogue), edit);
+  const read = await readInstalledSourceCatalogue(env, control, serverId, source);
+  if (read instanceof Response) return read;
+  return installedSourceToolsView(source, sources, offeredInstalledCatalogue(source, read.catalogue), edit);
 }
 
 async function sourceConnectionLifecycleBlocks(storage, sources, sourceId, now) {
@@ -5195,8 +5245,12 @@ async function updateInstalledSourceTools(storage, env, sourceId, input, actorEm
   if (changingConnection && !await dashboardActorAllowed(storage, env, actorEmail)) return sourceToolsRefusal(403, 'access_required');
   if (edit && (Boolean(edit.sharedConnection) !== sharedConnection || allTools !== (edit.allTools ?? source.allTools ?? false))) return sourceToolsRefusal(409, 'source_tools_pending');
   // Older clients preserve overrides for tools that remain selected. [] explicitly resets them.
-  const toolMetadata = safeToolMetadata(Object.hasOwn(input, 'toolMetadata') ? input.toolMetadata :
-    (edit?.toolMetadata ?? source.toolMetadata ?? []).filter((entry) => enabledTools.includes(entry.name)), enabledTools);
+  let overrides = input.toolMetadata;
+  if (!Object.hasOwn(input, 'toolMetadata')) {
+    const enabled = new Set(enabledTools);
+    overrides = (edit?.toolMetadata ?? source.toolMetadata ?? []).filter((entry) => enabled.has(entry.name));
+  }
+  const toolMetadata = safeToolMetadata(overrides, enabledTools);
   if (!toolMetadata) return sourceToolsRefusal(400, 'source_tool_metadata_invalid');
   if (input.revision !== sources.revision) return fixedJson(409, { schemaVersion: 1, error: 'source_conflict', revision: sources.revision });
   if (edit && edit.fromRevision !== sources.revision) return sourceToolsRefusal(409, 'source_tools_recovery_required');
@@ -5206,46 +5260,55 @@ async function updateInstalledSourceTools(storage, env, sourceId, input, actorEm
   if (await recordedLifecycleBlocks(storage, Date.now(), null, true, null, source.id) || await teamActionBlocksLifecycle(storage)) {
     return sourceActionConflict('lifecycle_pending');
   }
-  if (edit && edit.sourceId === source.id && (canonicalJson(edit.enabledTools) !== canonicalJson(enabledTools) ||
-      canonicalJson(edit.toolMetadata ?? []) !== canonicalJson(toolMetadata))) {
+  const sameSelection = names => names.length === enabledTools.length && names.every((name, index) => name === enabledTools[index]);
+  if (edit && edit.sourceId === source.id && (!sameSelection(edit.enabledTools) || !sameTools(edit.toolMetadata ?? [], toolMetadata))) {
     return sourceToolsRefusal(409, 'source_tools_pending');
   }
-  const metadataChanged = canonicalJson(source.toolMetadata ?? []) !== canonicalJson(toolMetadata);
-  if (sharedConnection && (modeChanged || metadataChanged || canonicalJson(source.enabledTools) !== canonicalJson(enabledTools))) {
+  const metadataChanged = !sameTools(source.toolMetadata ?? [], toolMetadata);
+  const toolsChanged = modeChanged || metadataChanged || !sameSelection(source.enabledTools);
+  if (sharedConnection && toolsChanged) {
     return sourceToolsRefusal(400, 'source_tools_invalid');
   }
-  if (!edit && !modeChanged && !changingConnection && !metadataChanged && canonicalJson(source.enabledTools) === canonicalJson(enabledTools)) return fixedJson(200, sources);
+  if (!edit && !toolsChanged && !changingConnection) return fixedJson(200, sources);
   const serverId = ownership.resources[0]?.provider?.id;
   if (!safeProviderId(serverId)) return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
   const environment = parseManagementEnvironment(env);
-  const evidence = environment && await rootTeardownAuthority(storage, environment, control.installationId, env);
-  const root = evidence && {
-    schemaVersion: 1, status: 'ready', installationId: control.installationId, receipt: evidence.root.receipt, teardown: null,
-  };
+  const root = environment && (await verifiedManagementRoot(control, sources, environment, env))?.root;
   const layout = root && teardownResources(root, control.sourceOwnership, false, control.removedInitialSource ?? null);
   if (!environment || !root || !layout) return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
   const aliasesReceipt = layout.receiptSourceOwner === source.id;
-  const catalogue = await readInstalledSourceCatalogue(env, control, serverId, source);
-  if (catalogue instanceof Response) return catalogue;
-  const offered = offeredInstalledCatalogue(source, catalogue);
+  const read = await readInstalledSourceCatalogue(env, control, serverId, source);
+  if (read instanceof Response) return read;
+  const offered = offeredInstalledCatalogue(source, read.catalogue);
   if (offered.state !== 'ready') return sourceToolsRefusal(409, SOURCE_CATALOGUE_REFUSALS[offered.state]);
-  if (enabledTools.some((name) => !offered.tools.some((tool) => tool.name === name))) {
+  const offeredNames = new Set(offered.tools.map((tool) => tool.name));
+  if (enabledTools.some((name) => !offeredNames.has(name))) {
     return sourceToolsRefusal(409, 'source_tools_mismatch');
   }
   // Check every synced original name, including disabled tools, before submitting aliases.
-  if (toolMetadata.some((entry) => entry.alias && offered.tools.some((tool) =>
-    tool.name !== entry.name && tool.name === entry.alias))) return sourceToolsRefusal(400, 'source_tool_metadata_invalid');
-  const effectiveNames = offered.tools.map((tool) =>
-    (toolMetadata.find((entry) => entry.name === tool.name)?.alias ?? tool.name).replace(/[^a-zA-Z0-9_]/g, '_'));
-  if (toolMetadata.some((entry) => entry.alias) && new Set(effectiveNames).size !== effectiveNames.length) {
-    return sourceToolsRefusal(400, 'source_tool_metadata_invalid');
+  if (toolMetadata.some((entry) => entry.alias)) {
+    const byName = toolsByName(toolMetadata);
+    const effectiveNames = new Set();
+    for (const name of offeredNames) {
+      const alias = byName.get(name)?.alias;
+      if (alias && alias !== name && offeredNames.has(alias)) return sourceToolsRefusal(400, 'source_tool_metadata_invalid');
+      const effective = (alias ?? name).replace(/[^a-zA-Z0-9_]/g, '_');
+      if (effectiveNames.has(effective)) return sourceToolsRefusal(400, 'source_tool_metadata_invalid');
+      effectiveNames.add(effective);
+    }
   }
   let companyDescriptions = edit?.companyDescriptions;
   if (source.company && !companyDescriptions) {
-    const raw = await providerCall(`/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/servers/${encodeURIComponent(serverId)}`, managementCredential(env));
+    let server = read.server;
+    if (!server) {
+      // Gateway Management lists its own tools without reading Cloudflare.
+      const raw = await providerCall(`/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/servers/${encodeURIComponent(serverId)}`, managementCredential(env));
+      if (raw.status !== 'ok') return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
+      server = raw.result;
+    }
     const desired = (await buildDesiredResources(teardownSettings(control, source, aliasesReceipt ? 'company-context' : source.id), control.installationId))[0];
-    if (raw.status !== 'ok' || !mcpMatches(raw.result, desired)) return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
-    companyDescriptions = captureCompanyDescriptions({ ...source, enabledTools }, raw.result);
+    if (!mcpMatches(server, desired)) return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
+    companyDescriptions = captureCompanyDescriptions({ ...source, enabledTools }, server);
     if (!companyDescriptions) return sourceToolsRefusal(409, 'source_context_too_large');
   }
   const nextSource = withCompany({ ...source, enabledTools, toolMetadata, allTools }, source.company, companyDescriptions);
@@ -5283,12 +5346,11 @@ async function updateInstalledSourceTools(storage, env, sourceId, input, actorEm
   const portalPath = `/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/portals/${encodeURIComponent(control.portal.id)}`;
   const signal = AbortSignal.timeout(30_000);
   const portal = await providerCall(portalPath, token, { signal });
-  const matchesBefore = portal.status === 'ok' && portalExact(portal.result, control, before);
   const matchesAfter = portal.status === 'ok' && portalExact(portal.result, control, after, serverId);
-  if (!edit && portal.status !== 'ok') return sourceToolsRefusal(502, 'source_catalogue_unavailable');
-  if (!edit && !matchesBefore && !matchesAfter) return sourceToolsRefusal(409, 'source_portal_drift');
-  if (edit && (portal.status !== 'ok' || (!matchesBefore && !matchesAfter))) {
-    return sourceToolsRefusal(409, 'source_tools_recovery_required');
+  if (!matchesAfter && (portal.status !== 'ok' || !portalExact(portal.result, control, before))) {
+    if (edit) return sourceToolsRefusal(409, 'source_tools_recovery_required');
+    if (portal.status !== 'ok') return sourceToolsRefusal(502, 'source_catalogue_unavailable');
+    return sourceToolsRefusal(409, 'source_portal_drift');
   }
   if (source.id === MANAGEMENT_SOURCE_ID) {
     if (changingConnection) {
@@ -5400,10 +5462,7 @@ async function updateInstalledSourceLabel(storage, env, sourceId, input, actorEm
     return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
   }
   const environment = parseManagementEnvironment(env);
-  const evidence = environment && await rootTeardownAuthority(storage, environment, control.installationId, env);
-  const root = evidence && {
-    schemaVersion: 1, status: 'ready', installationId: control.installationId, receipt: evidence.root.receipt, teardown: null,
-  };
+  const root = environment && (await verifiedManagementRoot(control, sources, environment, env))?.root;
   const layout = root && teardownResources(root, control.sourceOwnership, false, control.removedInitialSource ?? null);
   if (!environment || !root || !layout) return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
   const aliasesReceipt = layout.receiptSourceOwner === source.id;
@@ -5453,8 +5512,10 @@ async function updateInstalledSourceLabel(storage, env, sourceId, input, actorEm
   if (!before || !after) return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
   const portalPath = `/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/portals/${encodeURIComponent(control.portal.id)}`;
   const portal = await providerCall(portalPath, token, { signal });
-  if (portal.status !== 'ok' || (!portalExact(portal.result, control, before) && !portalExact(portal.result, control, after))) return sourceToolsRefusal(409, edit ? 'source_label_recovery_required' : 'source_portal_drift');
-  const portalDone = portalExact(portal.result, control, after);
+  const portalDone = portal.status === 'ok' && portalExact(portal.result, control, after);
+  if (!portalDone && (portal.status !== 'ok' || !portalExact(portal.result, control, before))) {
+    return sourceToolsRefusal(409, edit ? 'source_label_recovery_required' : 'source_portal_drift');
+  }
   const serverDone = server.result.name === sourceDisplayName(nextSource);
   const livePolicies = [];
   for (const policy of policies) {
@@ -5823,7 +5884,7 @@ async function awaitTokenSwitchCredential(storage, env, context, pending) {
     return fixedJson(200, context.sources);
   }
   const catalogue = syncedSourceCatalogue(server.result);
-  if (catalogue.state !== 'ready' || !context.source.enabledTools.every((name) => catalogue.tools.some((tool) => tool.name === name))) {
+  if (catalogue.state !== 'ready' || !offersAllTools(catalogue.tools, context.source.enabledTools)) {
     await persistTokenSwitch(storage, { ...pending, reason: 'source_tools_mismatch' });
     return fixedJson(200, context.sources);
   }
@@ -7634,11 +7695,11 @@ async function settleRootTeardown(storage, environment, installationId) {
   return Object.freeze({ schemaVersion: 1, installationId, removalStarted: root.status !== 'ready' && !unstarted });
 }
 
-async function rootTeardownAuthority(storage, environment, installationId, env, partialActions = []) {
-  const control = safeManagementControl(await storage.get(CONTROL_KEY));
-  const sources = safeManagementSources(await storage.get(SOURCES_KEY));
-  if (!control || !sources || control.installationId !== installationId ||
-      control.accountId !== environment.accountId || control.zoneId !== environment.zoneId) return null;
+// Verify the root receipt and derive the owned resources once for this snapshot.
+// Only the original evidence belongs in a teardown response.
+async function verifiedManagementRoot(control, sources, environment, env, partialActions = []) {
+  if (control.accountId !== environment.accountId || control.zoneId !== environment.zoneId) return null;
+  const installationId = control.installationId;
   const rootStub = adminStateStub(env, `v1:${installationId}`);
   if (!rootStub) return null;
   let rootEvidence;
@@ -7660,9 +7721,18 @@ async function rootTeardownAuthority(storage, environment, installationId, env, 
     receipt: rootEvidence.root.receipt,
     teardown: null,
   });
-  if (!await teardownAuthorityState(root, control, sources, environment, partialActions.length > 0, partialActions)) return null;
+  const authority = await teardownAuthorityState(root, control, sources, environment, partialActions.length > 0, partialActions);
+  return authority ? { root, rootEvidence, authority } : null;
+}
+
+async function rootTeardownAuthority(storage, environment, installationId, env, partialActions = []) {
+  const control = safeManagementControl(await storage.get(CONTROL_KEY));
+  const sources = safeManagementSources(await storage.get(SOURCES_KEY));
+  if (!control || !sources || control.installationId !== installationId) return null;
+  const verified = await verifiedManagementRoot(control, sources, environment, env, partialActions);
+  if (!verified) return null;
   return Object.freeze({
-    ...rootEvidence,
+    ...verified.rootEvidence,
     control,
     sources,
     runtime: Object.freeze({
@@ -9195,8 +9265,7 @@ async function readJsonInput(request, limit = MCP_REQUEST_LIMIT_BYTES) {
   const raw = await readBoundedText(request, limit);
   if (raw === null) return null;
   try {
-    const parsed = JSON.parse(raw);
-    return isPlainData(parsed) ? parsed : null;
+    return parseFiniteJson(raw);
   } catch {
     return null;
   }
@@ -9616,9 +9685,18 @@ function storedAgentPolicies(values, agents, control) {
   return Object.freeze(records.sort((left, right) => compareText(left.sourceId ?? '', right.sourceId ?? '')));
 }
 
-async function readTeamState(storage, env) {
+async function readTeamRecords(storage, env) {
   const control = safeManagementControl(await storage.get(CONTROL_KEY));
   const sources = safeManagementSources(await storage.get(SOURCES_KEY));
+  const team = await readTeamForSources(storage, env, control, sources);
+  return { team, control, sources };
+}
+
+async function readTeamState(storage, env) {
+  return (await readTeamRecords(storage, env)).team;
+}
+
+async function readTeamForSources(storage, env, control, sources) {
   const admins = accessConfiguration(env)?.emails;
   const environment = parseManagementEnvironment(env);
   if (!control || !sources || !admins || !environment ||
@@ -10221,8 +10299,9 @@ function publicAgents(state, usage = null) {
 
 async function teamSnapshot(storage, env, diagnostic) {
   const fail = (reason) => { diagnostic.reason = reason; return null; };
-  let state = await readTeamState(storage, env);
-  const sources = safeManagementSources(await storage.get(SOURCES_KEY));
+  const records = await readTeamRecords(storage, env);
+  const { sources } = records;
+  let state = records.team;
   const admins = accessConfiguration(env)?.emails;
   if (!state || !sources || !admins) return fail('team_saved_state_invalid');
   const blocked = await otherLifecycleBlocksTeam(storage, Date.now());
@@ -10230,9 +10309,11 @@ async function teamSnapshot(storage, env, diagnostic) {
   let members = state.members;
   let observedAt = null;
   let agentDrift = null;
+  let dashboardAvailable;
   if (configured) {
-    const context = await teamRuntimeContext(storage, env);
+    const context = await teamRuntimeContext(storage, env, records);
     if (!context) return fail('team_ownership_unavailable');
+    dashboardAvailable = context.planner.dashboardTarget !== null;
     context.teamReadDiagnostic = diagnostic;
     context.signal = AbortSignal.timeout(30_000);
     const plan = planGatewayTeamAccess({ schemaVersion: 1, expectedRevision: state.revision,
@@ -10261,12 +10342,13 @@ async function teamSnapshot(storage, env, diagnostic) {
       // Keep the saved assignments available for review before removal.
       // Never import a partial roster or report it as live.
       if (diagnostic.reason !== 'source_missing') return null;
-      return teamSnapshotView(storage, env, state, sources, 'source_missing');
+      return teamSnapshotView(storage, env, state, sources, dashboardAvailable, 'source_missing');
     }
     const audienceOf = (policy) => audiences.get(policy.policyId);
     const portal = plan.policies.find((policy) => policy.kind === 'portal');
     const emails = audienceOf(portal).emails;
-    if (admins.some((email) => !emails.includes(email))) return fail('team_portal_administrator_missing');
+    const portalEmails = new Set(emails);
+    if (admins.some((email) => !portalEmails.has(email))) return fail('team_portal_administrator_missing');
     const sourcePolicies = plan.policies.filter((policy) => policy.kind === 'source');
     const nativeMismatch = plan.policies.filter((policy) => policy.kind === 'management').some((policy) => {
       const source = sourcePolicies.find((entry) => entry.sourceId === policy.sourceId);
@@ -10296,11 +10378,11 @@ async function teamSnapshot(storage, env, diagnostic) {
       }
     }
     const dashboard = plan.policies.find(policy => policy.kind === 'dashboard');
-    const dashboardAudience = dashboard ? audienceOf(dashboard).emails : [];
-    const dashboardMismatch = dashboard && (admins.some(email => !dashboardAudience.includes(email)) ||
-      dashboardAudience.some(email => !emails.includes(email)));
+    const dashboardAudience = new Set(dashboard ? audienceOf(dashboard).emails : []);
+    const dashboardMismatch = dashboard && (admins.some(email => !dashboardAudience.has(email)) ||
+      audienceOf(dashboard).emails.some(email => !portalEmails.has(email)));
     const inconsistent = dashboardMismatch || nativeMismatch || groupMismatch || sourcePolicies.some((policy) =>
-      audienceOf(policy).emails.some((email) => !emails.includes(email)));
+      audienceOf(policy).emails.some((email) => !portalEmails.has(email)));
     if (inconsistent && (!state.pendingAction || ['failed', 'succeeded'].includes(state.pendingAction.status))) {
       if (dashboardMismatch) return fail('team_dashboard_audience_changed');
       if (nativeMismatch) return fail('team_management_audience_changed');
@@ -10310,14 +10392,15 @@ async function teamSnapshot(storage, env, diagnostic) {
     // A partially applied proposal may temporarily disagree across policies.
     // Keep it resumable, but do not label the saved roster as a live snapshot.
     if (!inconsistent) {
+      const saved = new Map(state.members.map(member => [member.email, member]));
+      const grants = sourcePolicies.map(policy => ({ sourceId: policy.sourceId, emails: new Set(audienceOf(policy).emails) }));
       members = emails.map((email) => {
-        const member = { email, sourceIds: sourcePolicies
-          .filter((policy) => audienceOf(policy).emails.includes(email)).map((policy) => policy.sourceId).sort(compareText) };
-        if (state.members.find(person => person.email === email)?.allSources &&
-            sourcePolicies.every(policy => member.sourceIds.includes(policy.sourceId))) member.allSources = true;
-        if (!admins.includes(email) && (dashboardAudience.includes(email) ||
-            state.members.find(person => person.email === email)?.dashboardAccess !== undefined)) {
-          member.dashboardAccess = dashboardAudience.includes(email);
+        const prior = saved.get(email);
+        const member = { email, sourceIds: grants
+          .filter(grant => grant.emails.has(email)).map(grant => grant.sourceId).sort(compareText) };
+        if (prior?.allSources && member.sourceIds.length === grants.length) member.allSources = true;
+        if (!admins.includes(email) && (dashboardAudience.has(email) || prior?.dashboardAccess !== undefined)) {
+          member.dashboardAccess = dashboardAudience.has(email);
         }
         return member;
       });
@@ -10337,10 +10420,10 @@ async function teamSnapshot(storage, env, diagnostic) {
     }
   }
   const disabled = blocked ? 'lifecycle_action_pending' : configured ? null : 'management_credential_missing';
-  return teamSnapshotView(storage, env, { ...state, members }, sources, disabled, observedAt, agentDrift);
+  return teamSnapshotView(storage, env, { ...state, members }, sources, dashboardAvailable, disabled, observedAt, agentDrift);
 }
 
-async function teamSnapshotView(storage, env, state, sources, editingDisabledReason, observedAt = null, agentDrift = null) {
+async function teamSnapshotView(storage, env, state, sources, dashboardAvailable, editingDisabledReason, observedAt = null, agentDrift = null) {
   const pendingRequest = state.pendingAction && !['succeeded', 'failed'].includes(state.pendingAction.status)
     ? state.pendingAction.request : null;
   const agentUsage = safeAgentUsage(await storage.get(AGENT_USAGE_KEY));
@@ -10349,7 +10432,7 @@ async function teamSnapshotView(storage, env, state, sources, editingDisabledRea
   const proposedTeams = pendingRequest && Object.hasOwn(pendingRequest, 'teams') ? pendingRequest.teams : null;
   return { schemaVersion: 1, revision: state.revision, members: state.members, adminEmails: accessConfiguration(env).emails,
     observedAt,
-    dashboardAccessAvailable: (await dashboardTarget(env)) !== null,
+    dashboardAccessAvailable: dashboardAvailable ?? ((await dashboardTarget(env)) !== null),
     sources: sources.sources.map((source) => {
       const entry = { id: source.id, label: sourceDisplayName(source), enabledTools: source.enabledTools, status: source.status };
       const agentAccess = agentSourceAccess(source);
@@ -10396,18 +10479,14 @@ function planGatewayTeamAccess(value, context) {
       policy.unresolvedTeamIds)] });
 }
 
-async function teamRuntimeContext(storage, env) {
-  const team = await readTeamState(storage, env);
-  const control = safeManagementControl(await storage.get(CONTROL_KEY));
-  const sources = safeManagementSources(await storage.get(SOURCES_KEY));
+async function teamRuntimeContext(storage, env, records) {
+  const { team, control, sources } = records ?? await readTeamRecords(storage, env);
   const environment = parseManagementEnvironment(env);
   const admins = accessConfiguration(env)?.emails;
   if (!team || !control || !sources || !environment || !admins) return null;
-  const evidence = await rootTeardownAuthority(storage, environment, control.installationId, env);
-  if (!evidence) return null;
-  const root = { installationId: control.installationId, receipt: evidence.root.receipt };
-  const authority = await teardownAuthorityState(root, control, sources, environment);
-  if (!authority) return null;
+  const verified = await verifiedManagementRoot(control, sources, environment, env);
+  if (!verified) return null;
+  const { root, authority } = verified;
   const target = (resourceValue, sourceId) => {
     const name = `${sourceId === undefined ? control.portal.name : sources.sources.find((s) => s.id === sourceId).label} users [${resourceValue.marker}]`;
     const value = { applicationId: resourceValue.provider.parentId, policyId: resourceValue.provider.id, policyName: name };
@@ -10546,6 +10625,9 @@ async function verifyTeamPolicies(context, plan, token, journal = [], onlyPolicy
     }
     return fail('team_portal_changed');
   }
+  // People and agents share an application's policy list. Direct reads are
+  // valid only for this verification, never for the next check after a write.
+  const directPolicies = new Map();
   const readPolicy = async (policy) => {
     if (policy.kind === 'dashboard') {
       const live = await readDashboardPolicy(context.environment, policy, token, context.signal);
@@ -10583,6 +10665,7 @@ async function verifyTeamPolicies(context, plan, token, journal = [], onlyPolicy
     if (!teamProviderOk(context, policies)) return fail('team_policies_unavailable', policy);
     const live = policyWithId(policies.result, policy.policyId);
     if (!isRecord(live) || (Object.hasOwn(live, 'account_id') && live.account_id !== account)) return fail('team_managed_policy_missing', policy);
+    if (!Array.isArray(candidates[0].policies)) directPolicies.set(policy.applicationId, policies.result);
     if (readAudience) {
       let selectors;
       try { selectors = teamPolicySelectors(live); } catch { return fail('team_managed_policy_changed', policy); }
@@ -10616,21 +10699,15 @@ async function verifyTeamPolicies(context, plan, token, journal = [], onlyPolicy
   };
   await Promise.all(Array.from({ length: 2 }, readNext));
   if (failed) return null;
-  // Agent policies sit on the Portal and source applications just verified
-  // above, and are read from the same application list.
+  // Each agent policy belongs to a Portal or source application just verified above.
   if (onlyPolicy === null) {
     const entries = agents?.entries ?? plan.agentPolicies ?? [];
     const agentJournal = agents?.journal ?? journal;
     for (const entry of entries) {
       const listed = applications.result.filter((value) => isRecord(value) && value.id === entry.applicationId);
       if (listed.length !== 1) return fail('team_agent_application_missing', entry);
-      let policies = listed[0].policies;
-      if (!Array.isArray(policies)) {
-        const read = await providerList(`/accounts/${account}/access/apps/${encodeURIComponent(entry.applicationId)}/policies`,
-          token, {}, context.signal);
-        if (!teamProviderOk(context, read)) return fail('team_policies_unavailable', entry);
-        policies = read.result;
-      }
+      const policies = directPolicies.get(entry.applicationId) ?? listed[0].policies;
+      if (!Array.isArray(policies)) return fail('team_policies_unavailable', entry);
       const state = agentPolicyState(policies, entry, agentJournal, context.planner.agentPolicyName, account);
       if (!state) {
         const reason = entry.policyId && !policies.some((policy) => isRecord(policy) && policy.id === entry.policyId)
@@ -11673,7 +11750,7 @@ async function managementSourceContext(storage, env, allowDraft = false, sourceI
   // and only from a group this gateway created and recorded for one of its teams.
   let members = [];
   if (portal.groupIds.length > 0) {
-    const owners = teamGroupOwners(await readTeamState(storage, env));
+    const owners = teamGroupOwners(team);
     const groupContext = { control, environment, signal };
     const groups = await Promise.all(portal.groupIds.map((groupId) => owners.has(groupId)
       ? readOwnedTeamGroup(groupContext, token, { id: owners.get(groupId), accessGroupId: groupId })
@@ -12293,7 +12370,9 @@ async function handleManagementMcp(request, env) {
   if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') return sourceToolsRefusal(415, 'content_type_required');
   const message = await readJsonInput(request, 64 * 1024);
   const id = isText(message?.id) && message.id.length <= 128 || Number.isSafeInteger(message?.id) ? message.id : null;
-  const rpc = (result) => fixedJson(200, { jsonrpc: '2.0', id, result });
+  // These unsigned JSON-RPC results can use the native serializer, including
+  // the full catalogue of tool schemas returned during discovery.
+  const rpc = (result) => Response.json({ jsonrpc: '2.0', id, result }, { headers: PUBLIC_HEADERS });
   const error = (code, text) => fixedJson(200, { jsonrpc: '2.0', id, error: { code, message: text } });
   if (!isRecord(message) || message.jsonrpc !== '2.0' || !isText(message.method) ||
       Object.keys(message).some((key) => !['jsonrpc', 'id', 'method', 'params'].includes(key))) return error(-32600, 'Invalid request');
@@ -12606,8 +12685,7 @@ async function setConnectPage(storage, env, input, actorEmail, nowMs) {
 /** Everything one page view needs; the Worker verifies the visitor before it shows any of it. */
 async function connectViewContext(storage, env) {
   const state = await readConnectState(storage);
-  const team = await readTeamState(storage, env);
-  const sources = safeManagementSources(await storage.get(SOURCES_KEY));
+  const { team, sources } = await readTeamRecords(storage, env);
   const status = safePublicStatus(await storage.get(STATUS_KEY));
   if (!state || !team || !sources || !status) return null;
   return {
@@ -12626,8 +12704,7 @@ async function connectViewContext(storage, env) {
 /** The examples with what an agent needs to write them: the sources they can name, each team's sources and link. */
 async function connectManageView(storage, env) {
   const state = await readConnectState(storage);
-  const team = await readTeamState(storage, env);
-  const sources = safeManagementSources(await storage.get(SOURCES_KEY));
+  const { team, sources } = await readTeamRecords(storage, env);
   const environment = parseManagementEnvironment(env);
   if (!state || !team || !sources || !environment) return null;
   const pageUrl = `https://${environment.managementHostname}${CONNECT_PATH}`;
@@ -12938,18 +13015,29 @@ export function agentSourceSlugs(sources) {
  * token, and that the source itself still allows, are offered.
  */
 function agentEntranceTools(agent, team, sources, control) {
+  if (!agent.tools?.length) return [];
   const reached = new Set((team.agentPolicies ?? []).filter((record) => record.sourceId !== undefined &&
     record.tokenIds.includes(agent.tokenId)).map((record) => record.sourceId));
   const slugs = agentSourceSlugs(sources.sources);
+  const selected = new Set(agent.tools.map((tool) => tool.sourceId));
+  const routes = new Map();
+  for (const source of sources.sources) {
+    if (source.status !== 'installed' || !reached.has(source.id) || !selected.has(source.id)) continue;
+    const serverId = control.sourceOwnership.find((entry) => entry.sourceId === source.id)?.resources[0]?.provider?.id;
+    if (!safeProviderId(serverId)) continue;
+    routes.set(source.id, {
+      serverId, slug: slugs.get(source.id),
+      enabled: source.allTools === true ? null : new Set(source.enabledTools),
+      metadata: source.toolMetadata && toolsByName(source.toolMetadata),
+    });
+  }
   const tools = [];
-  for (const tool of agent.tools ?? []) {
-    const source = sources.sources.find((entry) => entry.id === tool.sourceId && entry.status === 'installed');
-    const serverId = control.sourceOwnership.find((entry) => entry.sourceId === tool.sourceId)?.resources[0]?.provider?.id;
-    if (!reached.has(tool.sourceId) || !source || !safeProviderId(serverId) ||
-        (source.allTools !== true && !source.enabledTools.includes(tool.name))) continue;
+  for (const tool of agent.tools) {
+    const route = routes.get(tool.sourceId);
+    if (!route || (route.enabled && !route.enabled.has(tool.name))) continue;
     // The Portal names a tool by its alias when the connector gives it one.
-    const exposed = source.toolMetadata?.find((entry) => entry.name === tool.name)?.alias ?? tool.name;
-    tools.push(Object.freeze({ name: `${slugs.get(source.id)}__${exposed}`, portal: `${serverId}_${exposed}` }));
+    const exposed = route.metadata?.get(tool.name)?.alias ?? tool.name;
+    tools.push(Object.freeze({ name: `${route.slug}__${exposed}`, portal: `${route.serverId}_${exposed}` }));
   }
   return tools;
 }
@@ -13003,9 +13091,7 @@ async function admitAgent(storage, env, input, rates, written, nowMs) {
   if (!entrance || entrance.status !== 'attached' || entrance.hostname !== input.hostname) {
     return fixedJson(404, { schemaVersion: 1, error: 'not_found' });
   }
-  const team = await readTeamState(storage, env);
-  const sources = safeManagementSources(await storage.get(SOURCES_KEY));
-  const control = safeManagementControl(await storage.get(CONTROL_KEY));
+  const { team, control, sources } = await readTeamRecords(storage, env);
   if (!team || !sources || !control) return fixedJson(503, { schemaVersion: 1, error: 'agent_entrance_unavailable' });
   const agent = (team.agents ?? []).find((entry) => entry.clientId === input.clientId);
   const pending = team.pendingAction && !['succeeded', 'failed'].includes(team.pendingAction.status) &&
@@ -13022,9 +13108,9 @@ async function admitAgent(storage, env, input, rates, written, nowMs) {
       { 'retry-after': String(Math.max(1, Math.ceil((rate.start + AGENT_RATE_WINDOW_MS - nowMs) / 1000))) });
   } else rate.count += 1;
   await recordAgentUse(storage, { agentId: agent.id, call: null }, nowMs, written);
-  return fixedJson(200, { schemaVersion: 1, agentId: agent.id,
+  return Response.json({ schemaVersion: 1, agentId: agent.id,
     portalUrl: `https://${control.portal.hostname}${PORTAL_MCP_PATH}?codemode=off`,
-    tools: agentEntranceTools(agent, team, sources, control) });
+    tools: agentEntranceTools(agent, team, sources, control) }, { headers: PUBLIC_HEADERS });
 }
 
 /** One audit line per tool call, and the agent's last use; no header, argument or result. */

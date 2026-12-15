@@ -488,6 +488,7 @@ export function GatewayProvider({ children, api }: GatewayProviderProps) {
           action,
         })
       }
+      let actionConfirmed = false
       try {
         const trustedStatus = status ?? await apiRef.current.getStatus()
         if (status === null) setStatus(trustedStatus)
@@ -495,8 +496,14 @@ export function GatewayProvider({ children, api }: GatewayProviderProps) {
           ? await apiRef.current.prepareSourceAction(current.revision, sourceId)
           : await apiRef.current.prepareSourceAction(current.revision, sourceId, renewActionId)
         if (prepared.status === 'succeeded') {
-          await refreshSources()
-          await refreshSourceActions()
+          const refreshed = await refreshSources()
+          // A stale draft still needs the normal reconciliation when the journal reports success.
+          if (refreshed.sources.some((source) => source.id === sourceId && source.status === 'installed')) {
+            reconciledSourceActions.current.add(prepared.actionId)
+          }
+          const latest = await refreshSourceActions()
+          actionConfirmed = latest.actions.some((action) =>
+            action.actionId === prepared.actionId && action.sourceId === sourceId && action.state === 'succeeded')
           return prepared
         }
         const handoffUrl = validHandoffUrl(prepared.handoffUrl, window.location.origin)
@@ -506,7 +513,7 @@ export function GatewayProvider({ children, api }: GatewayProviderProps) {
         await refreshSources().catch(() => {})
         throw cause instanceof GatewayApiError ? cause : new Error('Connector authorization could not be confirmed. Check status before trying again.')
       } finally {
-        await refreshSourceActions().catch(() => {})
+        if (!actionConfirmed) await refreshSourceActions().catch(() => {})
       }
     }),
     prepareRuntimeAction: (operation) => runBusy(async () => {

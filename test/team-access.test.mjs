@@ -87,6 +87,34 @@ test('administrator identities must remain, without implicit source permissions'
   assert.deepEqual(parsed.members[0].sourceIds, []);
 });
 
+test('only omitted dashboard access inherits a grant for the same normalized email', () => {
+  const current = context();
+  current.currentMembers.push(
+    { email: PERSON, sourceIds: ['erp'], dashboardAccess: true },
+    { email: 'reviewer@example.com', sourceIds: [], dashboardAccess: true },
+    { email: 'viewer@example.com', sourceIds: [], dashboardAccess: false },
+  );
+  const value = request([
+    { email: 'reviewer@example.com', sourceIds: ['erp'], dashboardAccess: false },
+    { email: ' PERSON@EXAMPLE.COM ', sourceIds: ['wiki'] },
+    { email: 'viewer@example.com', sourceIds: [] },
+    { email: ADMIN, sourceIds: [], dashboardAccess: true },
+  ]);
+  assert.deepEqual(planTeamAccessChange(value, current).nextState.members, [
+    { email: ADMIN, sourceIds: [] },
+    { email: PERSON, sourceIds: ['wiki'], dashboardAccess: true },
+    { email: 'reviewer@example.com', sourceIds: ['erp'], dashboardAccess: false },
+    { email: 'viewer@example.com', sourceIds: [] },
+  ]);
+  assert.throws(() => normalizeTeamAccessRequest(request([{ email: ADMIN, sourceIds: [], dashboardAccess: false }]), current),
+    code('team_access_admin_required'));
+  for (const dashboardAccess of [null, undefined, 'false', 0]) {
+    assert.throws(() => normalizeTeamAccessRequest(request([
+      { email: ADMIN, sourceIds: [] }, { email: PERSON, sourceIds: [], dashboardAccess },
+    ]), current), code('team_access_invalid_request'));
+  }
+});
+
 test('strict request schema rejects roles, per-person tools, credentials, and unknown fields', () => {
   for (const value of [
     null, [], {}, { ...request(), schemaVersion: 2 }, { ...request(), role: 'admin' },

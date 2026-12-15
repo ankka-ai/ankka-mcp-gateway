@@ -9,7 +9,7 @@ import {
 } from './boundary';
 import { canonicalJson } from './canonical-json';
 import { CLOUDFLARE_API_ORIGIN } from './constants';
-import { decodeWorkerModuleBase64 } from './worker-module-base64';
+import { bytesToBase64, decodeWorkerModuleBase64 } from './worker-module-base64';
 
 const ACCOUNT_ID_PATTERN = /^[a-f0-9]{32}$/u;
 const WORKER_ID_PATTERN = /^[a-f0-9]{32}$/u;
@@ -959,16 +959,6 @@ function safeIsoDate<Value>(value: Value): value is Value & string {
     v.maxLength(40),
     v.check((date) => Number.isFinite(Date.parse(date))),
   ), value);
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
-    const chunk = bytes.subarray(offset, Math.min(offset + chunkSize, bytes.byteLength));
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
 }
 
 function strictBase64Bytes<Value>(value: Value, expectedByteLength: number): Uint8Array | null {
@@ -2634,8 +2624,7 @@ async function validVersionSubmitIntent(
     if (
       module === undefined || metadata === undefined ||
       module.name !== metadata.name ||
-      module.content_type !== metadata.contentType ||
-      strictBase64Bytes(module.content_base64, metadata.byteLength) === null
+      module.content_type !== metadata.contentType
     ) return false;
     const bytes = strictBase64Bytes(module.content_base64, metadata.byteLength);
     if (!bytes || await sha256(bytes) !== metadata.contentSha256) return false;

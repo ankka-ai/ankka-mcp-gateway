@@ -24,7 +24,7 @@ import { CLOUDFLARE_API_ORIGIN } from './constants';
 import { CUSTOMER_BOOTSTRAP_PLAIN_BINDINGS } from './customer-bootstrap-worker-readback';
 import type { CustomerCloudflareTransport } from './customer-cloudflare-grant';
 import { readBoundedText, withDeadline } from './http';
-import { decodeWorkerModuleBase64 } from './worker-module-base64';
+import { bytesToBase64, decodeWorkerModuleBase64 } from './worker-module-base64';
 
 const ACCOUNT_ID = /^[a-f0-9]{32}$/u;
 const WORKER_ID = /^[a-f0-9]{32}$/u;
@@ -255,14 +255,6 @@ function safeToken(value: string): boolean {
       const point = character.codePointAt(0) ?? 0;
       return point <= 31 || point === 127;
     });
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let offset = 0; offset < bytes.byteLength; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.byteLength)));
-  }
-  return btoa(binary);
 }
 
 async function sha256BytesHex(value: Uint8Array): Promise<string> {

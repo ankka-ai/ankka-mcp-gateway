@@ -33,7 +33,8 @@ export function AgentToolsDialog({ agent, reach, sources, disabled, loadTools, o
   const [open, setOpen] = useState(false)
   const [loaded, setLoaded] = useState<Loaded[] | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const count = (agent.tools ?? []).filter(tool => reach.includes(tool.sourceId)).length
+  const reachable = new Set(reach)
+  const count = (agent.tools ?? []).filter(tool => reachable.has(tool.sourceId)).length
 
   const load = async () => {
     setLoaded(null)
@@ -41,12 +42,14 @@ export function AgentToolsDialog({ agent, reach, sources, disabled, loadTools, o
     try {
       const results = await Promise.all(reach.map(async (sourceId) => {
         const catalogue = await loadTools(sourceId)
-        const allowed = catalogue.allTools ? catalogue.tools : catalogue.tools.filter(tool => catalogue.enabledTools.includes(tool.name))
+        const enabled = catalogue.allTools ? null : new Set(catalogue.enabledTools)
+        const allowed = enabled ? catalogue.tools.filter(tool => enabled.has(tool.name)) : catalogue.tools
+        const allowedNames = new Set(allowed.map(tool => tool.name))
         const saved = (agent.tools ?? []).filter(tool => tool.sourceId === sourceId).map(tool => tool.name)
         const source = sources.find(entry => entry.id === sourceId)
         return {
           sourceId, label: source?.label ?? sourceId, prefix: source?.agentToolPrefix, tools: allowed,
-          selected: saved.length > 0 ? saved.filter(name => allowed.some(tool => tool.name === name))
+          selected: saved.length > 0 ? saved.filter(name => allowedNames.has(name))
             : allowed.filter(tool => tool.readOnlyHint === true).map(tool => tool.name),
         }
       }))
@@ -63,7 +66,7 @@ export function AgentToolsDialog({ agent, reach, sources, disabled, loadTools, o
 
   const save = () => {
     if (!loaded || disabled) return
-    const kept = (agent.tools ?? []).filter(tool => !reach.includes(tool.sourceId))
+    const kept = (agent.tools ?? []).filter(tool => !reachable.has(tool.sourceId))
     onSave([...kept, ...loaded.flatMap(entry => entry.selected.map(name => ({ name, sourceId: entry.sourceId })))]
       .sort((left, right) => left.sourceId.localeCompare(right.sourceId) || left.name.localeCompare(right.name)))
     setOpen(false)
