@@ -2,6 +2,8 @@ import { GatewayApiError } from './api'
 import type {
   AgentEntrance,
   AgentGrant,
+  AnalyticsStatus,
+  AnalyticsWindow,
   ConnectExample,
   ConnectState,
   GatewayAdminApi,
@@ -31,6 +33,7 @@ import type {
   TeamGrant,
   TeamMember,
   TeardownAction,
+  ToolCallAnalytics,
 } from './api'
 
 const PREVIEW_SCENARIOS = [
@@ -345,6 +348,24 @@ class PreviewGatewayAdminApi implements GatewayAdminApi {
       managementCredentialConfigured: true,
     }
     return this.#connect
+  }
+
+  /** Synthetic, repeatable counts: quieter weekends and the occasional day with more failures. */
+  async getAnalytics(days: AnalyticsWindow, status: AnalyticsStatus): Promise<ToolCallAnalytics> {
+    if (this.#scenario === 'error') throw new Error('Synthetic preview error: usage numbers could not be loaded.')
+    if (!this.#team.managementCredentialConfigured) throw new GatewayApiError(409, 'management_credential_required')
+    const today = Math.floor(Date.now() / 86_400_000)
+    const dayNumbers = Array.from({ length: days }, (_, index) => today - (days - 1 - index))
+    const count = (seed: number, dayNumber: number) => {
+      const noise = Math.abs(Math.sin(dayNumber * 12.9898 + seed * 78.233) * 43758.5453) % 1
+      const weekday = (dayNumber + 4) % 7
+      const calls = Math.round((weekday === 0 || weekday === 6 ? 5 : 26) * (1 + (seed % 3)) * (0.4 + noise))
+      return status === 'all' ? calls : Math.round(calls * (noise > 0.85 ? 0.2 : 0.03))
+    }
+    const sources = this.#sources.sources.filter(source => source.status === 'installed')
+      .map((source, index) => ({ sourceId: source.id, counts: dayNumbers.map(dayNumber => (index === 4 ? 0 : count(index + 1, dayNumber))) }))
+    return { schemaVersion: 1, status, days: dayNumbers.map(dayNumber => new Date(dayNumber * 86_400_000).toISOString().slice(0, 10)),
+      counts: dayNumbers.map((_, day) => sources.reduce((total, source) => total + (source.counts[day] ?? 0), 0)), sources }
   }
 
   async getConnect(): Promise<ConnectState> {

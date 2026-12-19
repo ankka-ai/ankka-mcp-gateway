@@ -94,6 +94,8 @@ const managedSourceSchema = v.strictObject({
   allTools: v.optional(v.boolean()),
   status: sourceStatusSchema,
   toolMetadata: v.optional(toolMetadataSchema),
+  // The public Meta App ID of a Meta Ads connector's last completed sign-in.
+  metaAppId: v.optional(v.pipe(v.string(), v.regex(/^[1-9][0-9]{0,31}$/u))),
 })
 const managedSourcesSchema = v.strictObject({
   schemaVersion: v.literal(1),
@@ -113,6 +115,8 @@ const managedSourcesSchema = v.strictObject({
     reason: v.nullable(v.string()),
     credentialTarget: credentialTargetSchema,
     canRollback: v.boolean(),
+    // Gateway Management: the gateway creates and writes the token itself, so there is no command to show.
+    managed: v.optional(v.literal(true)),
   }))),
   sources: v.array(managedSourceSchema),
 })
@@ -451,6 +455,27 @@ const teamSchema = v.strictObject({
   proposedAgents: v.optional(v.nullable(agentGrantsSchema), null),
 })
 /** The gateway's own page that shows a team how to connect, at this path on the dashboard host. */
+/** The trailing windows the gateway reads from Cloudflare, in days. */
+export const ANALYTICS_WINDOWS = [7, 30, 90] as const
+export type AnalyticsWindow = typeof ANALYTICS_WINDOWS[number]
+export type AnalyticsStatus = 'all' | 'error'
+const dayCountsSchema = v.pipe(v.array(v.pipe(v.number(), v.integer(), v.minValue(0))), v.maxLength(90))
+const toolCallAnalyticsSchema = v.pipe(v.strictObject({
+  schemaVersion: v.literal(1),
+  status: v.picklist(['all', 'error']),
+  /** UTC calendar days, oldest first. */
+  days: v.pipe(v.array(v.pipe(v.string(), v.regex(/^\d{4}-\d{2}-\d{2}$/u))), v.minLength(1), v.maxLength(90)),
+  /** Calls through the gateway's Portal, one count per day. */
+  counts: dayCountsSchema,
+  /** Each installed connector's own calls; null when Cloudflare did not answer for it. */
+  sources: v.pipe(v.array(v.strictObject({
+    sourceId: v.pipe(v.string(), v.regex(/^source-[a-f0-9]{16}$/u)),
+    counts: v.nullable(dayCountsSchema),
+  })), v.maxLength(32)),
+}), v.check(value => value.counts.length === value.days.length &&
+  value.sources.every(source => source.counts === null || source.counts.length === value.days.length)))
+export type ToolCallAnalytics = v.InferOutput<typeof toolCallAnalyticsSchema>
+
 export const CONNECT_PAGE_PATH = '/__ankka/connect'
 export const CONNECT_EXAMPLES_MAX = 60
 export const CONNECT_PROMPT_MAX = 600
@@ -511,7 +536,7 @@ const runtimePreparedActionSchema = v.strictObject({
 const errorResponseSchema = v.object({ error: v.string() })
 
 export type SourceAuthMode = v.InferOutput<typeof sourceAuthModeSchema>
-export type ServiceTokenSwitchOperation = 'start' | 'continue' | 'rollback'
+export type ServiceTokenSwitchOperation = 'start' | 'continue' | 'rollback' | 'renew'
 export type ServiceTokenSwitch = NonNullable<ManagedSources['tokenSwitch']>
 export type SourceStatus = v.InferOutput<typeof sourceStatusSchema>
 export type RuntimeOperation = v.InferOutput<typeof runtimeOperationSchema>
@@ -571,6 +596,8 @@ export interface GatewayAdminApi {
   prepareTeamAction(expectedRevision: number, members: TeamMember[], teams?: TeamGrant[], agents?: AgentGrant[]): Promise<TeamActionResult>
   getTeamAction(actionId: string): Promise<TeamAction>
   cancelTeamAction(actionId: string): Promise<TeamAction>
+  /** Cloudflare's daily tool-call counts of one status, for the gateway and for each installed connector. Counts name no person and no tool. */
+  getAnalytics(days: AnalyticsWindow, status: AnalyticsStatus): Promise<ToolCallAnalytics>
   /** Saved example questions and whether the connect page's Access application is on. */
   getConnect(): Promise<ConnectState>
   /** Replaces every example question at once; refused when another tab saved first. */
@@ -650,6 +677,7 @@ const ERROR_MESSAGES = new Map([
   ['access_required', 'Your Cloudflare Access session is no longer active. Sign in again and refresh.'],
   ['origin_required', 'Reload this management page before making changes.'],
   ['management_credential_required', 'Add a valid management token in Settings before installing connectors.'],
+  ['analytics_unavailable', 'Cloudflare did not return usage numbers. Try again in a moment.'],
   ['management_credential_action_conflict', 'Your gateway has an unfinished connector installation, update, removal, Team change or management token change. Finish it, or wait for its approval to expire (ten minutes at most), then try again.'],
   ['management_credential_unavailable', 'Your gateway could not reach its management state. Try again in a moment.'],
   ['team_conflict', 'Team access changed in another tab. Refresh before preparing another change.'],
@@ -725,6 +753,7 @@ const ERROR_MESSAGES = new Map([
   ['source_switch_provider_unavailable', 'Cloudflare did not answer every read the switch needs. Nothing new was changed. Continue to try again.'],
   ['source_switch_recovery_required', 'The switch could not confirm its last step. Continue to resume from the saved progress, or roll back while the sign-in record exists.'],
   ['source_switch_rollback_unavailable', 'The sign-in record is already gone, so the switch can only continue.'],
+  ['management_service_permission_missing', 'Your gateway’s management token cannot create Access service tokens. In Settings, replace it with a token that also has Access: Service Tokens Edit, then try again. Nothing was changed.'],
   // An installation that waits for the operator is not a failed request: say what it waits for.
   ['source_credential_required', 'The connector’s server record has no working service token yet. Write the token into it as shown below, then continue.'],
   ['source_connection_required', 'The connector is installed with nothing enabled and nobody assigned. Connect it in Cloudflare, then continue below.'],
@@ -758,6 +787,7 @@ const ERROR_MESSAGES = new Map([
   ['teardown_teams_present', 'Delete your teams on the Team page first. Removal does not delete their Cloudflare Access groups.'],
   ['teardown_agents_present', 'Remove or turn off your agents on the Team page first. Removal does not delete their Cloudflare Access policies.'],
   ['teardown_connect_page_present', 'Turn off team connect pages first. Removal does not delete their Cloudflare Access application.'],
+  ['teardown_management_service_present', 'Your gateway could not delete Gateway Management’s own service token and its Access policy. Check the management token in Settings, then start removal again.'],
   ['connect_unavailable', 'The connect page settings could not be read. Refresh and try again.'],
   ['connect_examples_invalid', 'Each question needs 1–600 characters and each answer description up to 300, and an example can name at most four installed connectors.'],
   ['connect_examples_revision_conflict', 'The examples changed in another tab. Refresh before saving again.'],
@@ -891,6 +921,9 @@ export class HttpGatewayAdminApi implements GatewayAdminApi {
     return this.#request(`/api/team-actions/${encodeURIComponent(actionId)}`, teamActionSchema, {
       method: 'DELETE', body: '{}',
     })
+  }
+  getAnalytics(days: AnalyticsWindow, status: AnalyticsStatus): Promise<ToolCallAnalytics> {
+    return this.#request(`/api/analytics?days=${days}&status=${status}`, toolCallAnalyticsSchema)
   }
   getConnect(): Promise<ConnectState> { return this.#request('/api/connect', connectStateSchema) }
 

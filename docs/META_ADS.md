@@ -25,9 +25,10 @@ to the ad accounts you intend to share.
    callback shown on the connector:
    `https://<management-hostname>/__ankka/source-oauth/callback`.
    Enter the app's public numeric **Meta App ID** in the gateway. No app secret
-   or access token is accepted. The App ID is not saved in the connector draft;
-   it is bound to the short-lived authorization attempt and imported with the
-   connection metadata only after consent and permission verification.
+   or access token is accepted. The App ID is bound to the short-lived
+   authorization attempt and imported with the connection metadata only after
+   consent and permission verification. Your gateway then keeps this public ID
+   with the connector, so the next sign-in offers it again.
 5. Choose **Authorize connector** and complete Meta's consent flow. The gateway
    requests only `ads_mcp_management` and `ads_read`.
 6. Return to the gateway and check the connection. Review the actual synced
@@ -61,7 +62,8 @@ are never enabled automatically.
 
 Before importing a token, the gateway checks any scope reported in the token
 response and makes a bounded GET to
-`https://graph.facebook.com/v26.0/me/permissions`, with the token in the
+`https://graph.facebook.com/<version>/me/permissions`, at the Graph API version
+of the token endpoint that issued the token, with the token in the
 Authorization header. This check also covers responses that omit OAuth scope
 and app grants left over from an earlier login. The response must confirm both
 required permissions and no additional granted permission except Facebook's
@@ -80,6 +82,16 @@ and authorize again with the restricted permission set. Do not bypass a refused
 grant by manually importing a broader token in Cloudflare. A denied connection
 does not revoke the Meta consent you just completed; you can remove it in Meta.
 
+## When the sign-in expires
+
+Meta's shared sign-in stops refreshing after about 60 days. The connector then
+shows **Reconnect required**, and `check_mcp_source_connection` in Gateway
+Management answers `authorization_required`. Choose **Reconnect**: the dialog
+offers the Meta App ID of the last completed sign-in, which you can change.
+`list_mcp_sources` and `diagnose_mcp_source` return the same public ID as
+`metaAppId`. It is removed with the connector. A connector that signed in
+before your gateway kept the ID has none saved; enter it once more.
+
 The provider permission check runs at connection time. Cloudflare subsequently
 owns token refresh. A live canary must establish that renewal preserves the
 restricted grant; the gateway does not continuously re-audit Meta permissions.
@@ -91,16 +103,23 @@ Meta's public discovery advertises public-client dynamic registration, PKCE
 S256, authorization-code and refresh-token grants. Advertising registration does
 not make it available to arbitrary clients: two synthetic probes on 2026-09-24,
 including a minimal registration request, were refused. The gateway accepts only
-this issuer and these exact endpoints for the exact Meta Ads resource:
+this issuer and these hosts and paths for the exact Meta Ads resource, at any
+Graph API version written as `v<major>.<minor>`:
 
 | Purpose | URL |
 | --- | --- |
 | Issuer | `https://www.facebook.com/ads` |
-| Authorization | `https://www.facebook.com/v26.0/dialog/oauth` |
-| Token exchange | `https://graph.facebook.com/v26.0/oauth/access_token` |
+| Authorization | `https://www.facebook.com/<version>/dialog/oauth` |
+| Token exchange | `https://graph.facebook.com/<version>/oauth/access_token` |
 | Registration | `https://mcp.facebook.com/.well-known/register/ads` |
 
-Endpoint or API-version changes require review and an update. This exception
+The version is not pinned. Meta moved these endpoints from `v26.0` to `v27.0`
+between 2026-09-24 and 2026-12-19 without notice, and an exact pin stopped
+every sign-in until the gateway was updated. A newer version at the same hosts
+and paths is therefore accepted without review of that version. Any other
+difference, such as another host, path, query or a malformed version, is
+refused and requires review and an update. Meta's metadata read on 2026-12-19
+listed only `authorization_code` under `grant_types_supported`. This exception
 does not permit other providers to send credentials across arbitrary origins.
 The registration endpoint is checked as metadata but never called for Meta.
 The authorization-server metadata request identifies itself with the

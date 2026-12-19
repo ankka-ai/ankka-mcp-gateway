@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from './Button'
 import { GatewayApiError, type CredentialTarget, type ManagedSource, type ServiceTokenSwitch, type ServiceTokenSwitchOperation } from '../api'
 
@@ -34,6 +34,19 @@ function switchStatus(phase: ServiceTokenSwitch['phase']): string {
   }
 }
 
+const MANAGEMENT_SOURCE_ID = 'source-616e6b6b616d6370'
+const MANAGED_AUTOMATIC_STEPS = 8
+
+function managedSwitchStatus(phase: ServiceTokenSwitch['phase']): string {
+  switch (phase) {
+    case 'create_armed': return 'Creating the new server record.'
+    case 'credential': return 'Your gateway wrote its service token into the new server record and is waiting for Cloudflare to connect with it. Your team keeps using the shared sign-in meanwhile.'
+    case 'moving': return 'Moving the Portal and Team access to the new server record.'
+    case 'returning': return 'Returning the Portal and Team access to the sign-in record.'
+    case 'retiring': return 'Deleting what Gateway Management no longer uses.'
+  }
+}
+
 /**
  * Moves an installed connector that uses your shared sign-in to an Access service token. Allowed tools and Team
  * assignments stay; the connector's tool names in your Portal get the new server record's prefix once.
@@ -55,6 +68,35 @@ export function ServiceTokenSwitchPanel({ source, tokenSwitch, disabled, onSwitc
     finally { setPending(null) }
   }
   const busy = disabled || pending !== null
+  // Gateway Management's token is created and written by your gateway, so its switch finishes without you:
+  // while nothing has failed, the next step is requested a few seconds after the last one.
+  const managed = source.id === MANAGEMENT_SOURCE_ID
+  const automaticSteps = useRef(0)
+  const waiting = managed && own !== null && error === null && pending === null && !disabled &&
+    (own.reason === null || own.reason === 'source_credential_settling' || own.reason === 'source_credential_required')
+  useEffect(() => {
+    if (!waiting || automaticSteps.current >= MANAGED_AUTOMATIC_STEPS) return
+    const timer = setTimeout(() => { automaticSteps.current += 1; void run('continue') }, 3_000)
+    return () => clearTimeout(timer)
+  })
+  if (managed) return <section className="mt-4 border-t border-kumo-line pt-4" aria-label={`Service token for ${source.label}`}>
+    <h3 className="text-sm font-medium text-kumo-default">Stay connected</h3>
+    {own ? <>
+      <p role="status" className="mt-1 max-w-[80ch] text-sm leading-6 text-kumo-subtle">{managedSwitchStatus(own.phase)}</p>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <Button variant="primary" className="pressable" disabled={busy} loading={pending === 'continue'} onClick={() => void run('continue')}>Continue</Button>
+        {own.canRollback ? <Button variant="secondary" className="pressable" disabled={busy} loading={pending === 'rollback'} onClick={() => void run('rollback')}>
+          {own.phase === 'credential' || own.phase === 'create_armed' ? 'Cancel' : 'Roll back'}</Button> : null}
+      </div>
+    </> : source.authMode === 'access_service_token' ? <>
+      <p className="mt-1 max-w-[80ch] text-sm leading-6 text-kumo-subtle">Gateway Management connects with its own Access service token, which does not expire, so there is no sign-in to renew. Calls through your Portal act as the administrator who turned this on or last renewed the token. Renew replaces the token’s secret in your Cloudflare account and writes the new one; your gateway never stores or shows it.</p>
+      <Button variant="secondary" className="pressable mt-2" disabled={busy || tokenSwitch !== null} loading={pending === 'renew'} onClick={() => void run('renew')}>Renew token</Button>
+    </> : <>
+      <p className="mt-1 max-w-[80ch] text-sm leading-6 text-kumo-subtle">Gateway Management uses your shared sign-in, which Cloudflare ends a fixed time after you sign in (14 days by default). Your gateway can connect it with its own Access service token instead, which does not expire. Your gateway creates the token in your Cloudflare account, admits only that token on its own management application, and writes it straight into Cloudflare; it never stores or shows the secret. Calls through your Portal then act as you. Team assignments and allowed tools stay the same. Tool names in your Portal change once, and connected clients approve Gateway Management once more.</p>
+      <Button variant="secondary" className="pressable mt-2" disabled={busy || tokenSwitch !== null} loading={pending === 'start'} onClick={() => void run('start')}>Keep connected</Button>
+    </>}
+    {error ? <p role="alert" className="mt-2 text-sm text-danger">{error}</p> : null}
+  </section>
   return <section className="mt-4 border-t border-kumo-line pt-4" aria-label={`Service token for ${source.label}`}>
     <h3 className="text-sm font-medium text-kumo-default">Service token</h3>
     {own ? <>

@@ -5,6 +5,7 @@ import {
   redirect,
 } from '@tanstack/react-router'
 import { AppShell } from './components/AppShell'
+import { AnalyticsPage } from './pages/AnalyticsPage'
 import { ConnectPage } from './pages/ConnectPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { SourcesPage } from './pages/SourcesPage'
@@ -55,6 +56,12 @@ const connectRoute = createRoute({
   component: ConnectPage,
 })
 
+const analyticsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/analytics',
+  component: AnalyticsPage,
+})
+
 const fallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '$',
@@ -68,6 +75,7 @@ export const routeTree = rootRoute.addChildren([
   sourcesRoute,
   teamRoute,
   connectRoute,
+  analyticsRoute,
   settingsRoute,
   legacyUpdatesRoute,
   fallbackRoute,

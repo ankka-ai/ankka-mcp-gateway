@@ -224,6 +224,15 @@ MCP server record. Draft deletion requires no
 provider credential. Managed BigQuery bridge deletion is not a routine token
 operation: its Worker and stored Google key require separate authorization.
 
+The Analytics page shows how much your gateway is used. Each
+`GET /api/analytics` checks administrator identity, then reads Cloudflare's
+[daily tool-call counts](https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/ai_controls/subresources/mcp/)
+for your gateway's own MCP Portal and for each installed connector's server.
+The **MCP Portals** permission the token already carries covers these reads,
+so the token needs nothing added. The counts are totals per UTC day: they name
+no person and no tool. Your gateway stores none of them and sends nothing to
+Ankka. Each single call stays in your Portal's logs in Cloudflare.
+
 The Sources page checks connection health when opened and when you select
 **Check connections**. Each `POST /api/sources/:sourceId/connection` checks
 administrator identity, same origin, saved resource ownership, and the exact
@@ -249,9 +258,12 @@ writes and other unfinished gateway changes still block checks, which show
 The connection badge reflects that fresh result, not installation state or
 Cloudflare's previously saved `ready` flag. Upstream 401 and 403 responses
 become **Reconnect required** and **Access denied**; connection errors become
-**Connection failed**. A missing management credential, a failed management
-request, configuration drift, or an unfinished sync returns **Not verified**,
-never a successful connection. Only fixed states, a check timestamp, and the
+**Connection failed**. Cloudflare can refuse the sync request itself once a
+shared sign-in no longer refreshes. The check then reads the failure Cloudflare
+recorded on that server and reports it the same way; a recorded `ready` after a
+refused sync is never taken as connected. A missing management credential, a
+failed management request with no recorded failure, configuration drift, or an
+unfinished sync returns **Not verified**, never a successful connection. Only fixed states, a check timestamp, and the
 verified Cloudflare server link reach the browser; provider error text and
 credentials are neither returned nor persisted. Results are held in the current
 page, with no background polling.
@@ -332,6 +344,7 @@ belongs to the disposable-account qualification below.
 | GET account/zone Access apps, exact app and attached policies; POST source app/policy; PUT attached Team policy; POST, PUT and DELETE of the attached agent policy | Access: Apps and Policies Write |
 | POST and DELETE the connect page's own app, POST its one policy ([Team connect pages](TEAM_CONNECT_PAGES.md)) | Access: Apps and Policies Write |
 | GET/POST MCP servers; GET/PUT the exact owned Portal | MCP Portals Write |
+| For [Gateway Management's own service token](SERVICE_TOKEN_SOURCES.md#gateway-management) only: GET, POST, rotate and DELETE of that one service token; POST and DELETE of its Service Auth policy on the gateway's own management application; PUT of the token into Gateway Management's server record | Access: Service Tokens Write, with Access: Apps and Policies Write and MCP Portals Write. Optional: without it **Keep connected** is refused and nothing else changes |
 | GET/PUT/DELETE one Workers custom domain on the gateway's own Worker, the [agent entrance](AGENT_ACCESS.md#agent-entrance) hostname | Workers Scripts Write (the template's Workers: Editor) |
 
 Named teams add Cloudflare Access group create, update, and delete. Cloudflare's
@@ -370,6 +383,15 @@ qualification or proof that every narrower permission combination fails.
   create answer is resolved by listing that one application's policies. No
   service token is ever created, read, rotated or revoked, so the token needs
   no service-token permission. See [Agent access](AGENT_ACCESS.md).
+- Gateway Management's own service token: when an administrator chooses
+  **Keep connected** or **Renew token**, create or rotate the one service
+  token named for this installation, admit it with one Service Auth policy on
+  the gateway's own management application, and write it into Gateway
+  Management's server record. This is the only place your gateway handles a
+  service token's secret, and only inside that request. It needs **Access:
+  Service Tokens Edit**, which the template link does not include: add it when
+  you create or replace the token. No other service token is read, changed or
+  deleted.
 - Agent entrance: attach or detach one custom domain, the entrance hostname
   directly under the gateway's zone, on the gateway's own Worker. The write is
   recorded before it is sent and read back after it; a lost answer is resolved

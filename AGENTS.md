@@ -29,11 +29,18 @@ they are explicitly documented as non-secret.
   reused for another action.
 - The distinct optional `ANKKA_MANAGEMENT_TOKEN` is an account-owned secret
   configured directly on the customer Worker. Only fixed routine source and
-  Team operations, and the gateway's own signed update and rollback, may use
-  it. Never send it through Ankka-hosted infrastructure, return it to a browser,
-  or persist it in Durable Object state. Its account-wide provider authority,
-  including Workers scripts, must be disclosed; ownership checks constrain our
-  code, and an update still verifies the signed release before any upload.
+  Team operations, the read of the gateway's own tool-call counts, and the
+  gateway's own signed update and rollback, may use it. Never send it through
+  Ankka-hosted infrastructure, return it to a browser, or persist it in
+  Durable Object state. Its account-wide provider authority, including Workers
+  scripts, must be disclosed; ownership checks constrain our code, and an
+  update still verifies the signed release before any upload.
+- The customer Worker handles exactly one service token's secret: the token it
+  creates for Gateway Management's own Portal connection. The secret exists
+  only in the request that creates or rotates it, is sent once to Cloudflare,
+  and is never persisted, logged, returned to a browser, or sent through
+  Ankka-hosted infrastructure. Every other service token is written by the
+  customer.
 - Secrets must not appear in configuration files, logs, exceptions, telemetry,
   tests, snapshots, or deployment output.
 - Self-hosted gateways send no telemetry to Ankka. The Ankka-hosted

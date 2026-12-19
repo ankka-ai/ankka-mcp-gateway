@@ -52,7 +52,7 @@ function pausedApi(action: SourceActionSummary | null, source: ManagedSource = s
     getSourcePermissions: vi.fn<NonNullable<GatewayAdminApi['getSourcePermissions']>>(),
     reconnectSource: vi.fn<GatewayAdminApi['reconnectSource']>(), switchSourceToServiceToken: vi.fn(), authorizeSource: vi.fn<GatewayAdminApi['authorizeSource']>(), chooseSourceActionTools: vi.fn<GatewayAdminApi['chooseSourceActionTools']>(), getInstalledSourceTools: vi.fn(), updateInstalledSourceTools: vi.fn(), renameInstalledSource: vi.fn(),
     prepareRuntimeAction: vi.fn(), getRuntimeAction: vi.fn(), prepareTeardownAction: vi.fn(), getTeardownAction: vi.fn(),
-    getManagementCredentialStatus: vi.fn(), prepareManagementCredentialAction: vi.fn(), setAgentEntrance: vi.fn(), removeAgentEntrance: vi.fn(), verifyManagementAccess: vi.fn(), getConnect: vi.fn(), saveConnectExamples: vi.fn(), setConnectPage: vi.fn(),
+    getAnalytics: vi.fn(), getManagementCredentialStatus: vi.fn(), prepareManagementCredentialAction: vi.fn(), setAgentEntrance: vi.fn(), removeAgentEntrance: vi.fn(), verifyManagementAccess: vi.fn(), getConnect: vi.fn(), saveConnectExamples: vi.fn(), setConnectPage: vi.fn(),
   } satisfies GatewayAdminApi
 }
 
@@ -195,6 +195,24 @@ describe('choosing the tools of a connected sign-in connector', () => {
     expect(api.authorizeSource).toHaveBeenCalledExactlyOnceWith(ACTION_ID, 4, source.id, '123456789012345')
     expect(await screen.findByRole('alert')).toHaveTextContent('Your gateway could not start Meta authorization. Try again.')
     expect(api.saveSourceDraft).not.toHaveBeenCalled()
+  })
+
+  it('offers the Meta App ID of the connector’s last sign-in and still lets you change it', async () => {
+    const user = userEvent.setup()
+    const source = { ...signInDraft, label: 'Meta Ads', url: 'https://mcp.facebook.com/ads', metaAppId: '123456789012345' }
+    const api = pausedApi(pause(), source, offered('connection_required'))
+    api.authorizeSource.mockRejectedValue(new GatewayApiError(409, 'source_oauth_unavailable'))
+    render(<GatewayProvider api={api}><SourcesPage /></GatewayProvider>)
+    const button = await screen.findByRole('button', { name: 'Authorize connector' })
+    const field = screen.getByLabelText('Meta App ID')
+    expect(field).toHaveValue('123456789012345')
+    expect(screen.getByText(/App ID from this connector’s last sign-in/u)).toBeVisible()
+    await user.type(field, '6')
+    expect(screen.queryByText(/App ID from this connector’s last sign-in/u)).not.toBeInTheDocument()
+    await user.type(field, '{Backspace}')
+    await waitFor(() => expect(button).toBeEnabled())
+    await user.click(button)
+    expect(api.authorizeSource).toHaveBeenCalledExactlyOnceWith(ACTION_ID, 4, source.id, '123456789012345')
   })
 
   it('lists nothing until Cloudflare is connected and never offers a resume that could attach nothing', async () => {

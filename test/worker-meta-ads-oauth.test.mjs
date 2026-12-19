@@ -8,14 +8,15 @@ import { pausedGateway, sourceUrl } from '../apps/installer/test-runtime/paused-
 const ENDPOINT = 'https://mcp.facebook.com/ads';
 const ISSUER = 'https://www.facebook.com/ads';
 const METADATA = 'https://www.facebook.com/.well-known/oauth-authorization-server/ads';
-const PERMISSIONS = 'https://graph.facebook.com/v26.0/me/permissions';
+const PERMISSIONS = 'https://graph.facebook.com/v27.0/me/permissions';
 const READ_SCOPE = 'ads_mcp_management ads_read';
 const APP_ID = '123456789012345'; // Synthetic public Meta App ID.
 const OAUTH_KEY = 'ankka-mcp-gateway/source-oauth/v1';
 const DIAGNOSTIC_KEY = 'ankka-mcp-gateway/source-oauth-diagnostic/v1';
+const META_APP_KEY = 'ankka-mcp-gateway/source-meta-app/v1';
 const config = {
-  issuer: ISSUER, authorization_endpoint: 'https://www.facebook.com/v26.0/dialog/oauth',
-  token_endpoint: 'https://graph.facebook.com/v26.0/oauth/access_token',
+  issuer: ISSUER, authorization_endpoint: 'https://www.facebook.com/v27.0/dialog/oauth',
+  token_endpoint: 'https://graph.facebook.com/v27.0/oauth/access_token',
   registration_endpoint: 'https://mcp.facebook.com/.well-known/register/ads',
   response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'],
   token_endpoint_auth_methods_supported: ['none'], code_challenge_methods_supported: ['S256'],
@@ -31,6 +32,8 @@ async function metaFixture(run, { endpoint = ENDPOINT, issuers = [ISSUER], metad
   const gateway = await pausedGateway({ endpoint });
   const stub = gateway.env.ADMIN_STATE.get('v1:management');
   const registrations = [], imports = [], calls = [];
+  const advertised = { ...config, ...metadata };
+  const permissionsUrl = String(advertised.token_endpoint).replace('/oauth/access_token', '/me/permissions');
   let providerReadable = true;
   const accessToken = crypto.randomUUID(), refreshToken = crypto.randomUUID();
   const post = (path, body) => stub.fetch(new Request(`https://admin-state.invalid${path}`, {
@@ -42,7 +45,7 @@ async function metaFixture(run, { endpoint = ENDPOINT, issuers = [ISSUER], metad
     assert.equal(request.redirect, 'manual');
     assert.ok(!url.href.includes(accessToken));
     assert.equal(request.headers.has('cookie'), false);
-    if (url.href === PERMISSIONS) {
+    if (url.href === permissionsUrl) {
       assert.equal(request.method, 'GET');
       assert.equal(request.headers.get('authorization'), `Bearer ${accessToken}`);
       return permissions();
@@ -71,13 +74,13 @@ async function metaFixture(run, { endpoint = ENDPOINT, issuers = [ISSUER], metad
           location: metadataRedirect ?? 'https://www.facebook.com/unsupportedbrowser',
         } });
       }
-      return Response.json({ ...config, ...metadata });
+      return Response.json(advertised);
     }
     if (url.href === config.registration_endpoint) {
       registrations.push(await request.json());
       assert.fail('Meta must use the pre-registered App ID, not dynamic registration');
     }
-    if (url.href === config.token_endpoint) {
+    if (url.href === advertised.token_endpoint) {
       const body = new URLSearchParams(await request.text());
       assert.equal(body.get('client_id'), APP_ID);
       assert.equal(body.get('resource'), endpoint);
@@ -94,6 +97,8 @@ async function metaFixture(run, { endpoint = ENDPOINT, issuers = [ISSUER], metad
     const started = await post('/source-oauth/start', { ...startInput, ...input });
     await run({ started, registrations, imports, calls, storage: gateway.storage, sourceId: gateway.source.id, accessToken, refreshToken,
       failProviderReads() { providerReadable = false; },
+      read: async (path) => (await stub.fetch(new Request(`https://admin-state.invalid${path}`, {
+        headers: { 'x-ankka-actor-email': 'admin@example.com' } }))).json(),
       async finish() {
         const authorization = new URL((await started.clone().json()).authorizationUrl);
         return post('/source-oauth/callback', { actorEmail: 'admin@example.com', state: authorization.searchParams.get('state'),
@@ -131,15 +136,46 @@ test('Meta uses a pre-registered App ID with PKCE and imports only provider-conf
   });
 });
 
+test('Meta keeps the public App ID of a completed sign-in and offers it for the next one', async () => {
+  await metaFixture(async ({ started, finish, storage, sourceId, read }) => {
+    assert.equal(started.status, 200);
+    assert.equal(storage.snapshot(`${META_APP_KEY}/${sourceId}`), undefined, 'an unfinished sign-in saves nothing');
+    assert.deepEqual((await read('/source-removal')).metaAppIds, {});
+    assert.equal(Object.hasOwn(await read(`/management-mcp/diagnostics/${sourceId}`), 'metaAppId'), false);
+    assert.equal((await finish()).status, 200);
+    assert.equal(storage.snapshot(`${META_APP_KEY}/${sourceId}`), APP_ID);
+    assert.deepEqual((await read('/source-removal')).metaAppIds, { [sourceId]: APP_ID });
+    const diagnostic = await read(`/management-mcp/diagnostics/${sourceId}`);
+    assert.equal(diagnostic.metaAppId, APP_ID);
+    assert.equal(diagnostic.authorization.status, 'succeeded');
+    // A value this gateway did not write is never offered.
+    await storage.put(`${META_APP_KEY}/${sourceId}`, 'synthetic-app-secret');
+    assert.deepEqual((await read('/source-removal')).metaAppIds, {});
+    assert.equal(Object.hasOwn(await read(`/management-mcp/diagnostics/${sourceId}`), 'metaAppId'), false);
+  });
+  // A refused grant imported nothing, so its App ID is not kept.
+  await metaFixture(async ({ finish, storage, sourceId }) => {
+    assert.equal((await finish()).status, 409);
+    assert.equal(storage.snapshot(`${META_APP_KEY}/${sourceId}`), undefined);
+  }, { tokenScope: `${READ_SCOPE} ads_management` });
+});
+
 test('Meta refuses issuer drift and endpoint changes before registering or sending credentials', async () => {
   const cases = [
     { issuers: ['https://identity.example.net'] },
     { issuers: [ISSUER, 'https://identity.example.net'] },
     { metadata: { issuer: 'https://www.facebook.com/' } },
-    { metadata: { token_endpoint: 'https://graph.facebook.com/v26.0/other' } },
-    { metadata: { token_endpoint: 'https://graph.facebook.com/v27.0/oauth/access_token' } },
+    { metadata: { token_endpoint: 'https://graph.facebook.com/v27.0/other' } },
     { metadata: { token_endpoint: 'https://www.facebook.com/token' } },
-    { metadata: { authorization_endpoint: 'https://www.facebook.com/v26.0/dialog/oauth?scope=ads_management' } },
+    { metadata: { token_endpoint: 'https://graph.facebook.com/v27/oauth/access_token' } },
+    { metadata: { token_endpoint: 'https://graph.facebook.com/27.0/oauth/access_token' } },
+    { metadata: { token_endpoint: 'https://graph.facebook.com/v27.0/v28.0/oauth/access_token' } },
+    { metadata: { token_endpoint: 'https://graph.facebook.com/v27.0/../oauth/access_token' } },
+    { metadata: { token_endpoint: 'https://graph.facebook.com.example.net/v27.0/oauth/access_token' } },
+    { metadata: { token_endpoint: 'https://graph.facebook.com/v27.0/oauth/access_token?next=v28.0' } },
+    { metadata: { authorization_endpoint: 'https://www.facebook.com/v27.0/dialog/oauth/' } },
+    { metadata: { authorization_endpoint: 'https://graph.facebook.com/v27.0/dialog/oauth' } },
+    { metadata: { authorization_endpoint: 'https://www.facebook.com/v27.0/dialog/oauth?scope=ads_management' } },
     { metadata: { registration_endpoint: 'https://mcp.facebook.com/.well-known/register/other' } },
     { metadata: { registration_endpoint: 'https://mcp.facebook.com.example.net/register' } },
     { metadata: { code_challenge_methods_supported: ['plain'] } },
@@ -155,6 +191,24 @@ test('Meta refuses issuer drift and endpoint changes before registering or sendi
     assert.equal(imports.length, 0);
     assert.equal(storage.snapshot(OAUTH_KEY), undefined);
   }, options);
+});
+
+test('Meta at another Graph API version signs in at the same hosts and paths', async () => {
+  const metadata = { authorization_endpoint: 'https://www.facebook.com/v31.0/dialog/oauth',
+    token_endpoint: 'https://graph.facebook.com/v28.0/oauth/access_token' };
+  await metaFixture(async ({ started, finish, registrations, imports, calls }) => {
+    assert.equal(started.status, 200);
+    const authorization = new URL((await started.clone().json()).authorizationUrl);
+    assert.equal(`${authorization.origin}${authorization.pathname}`, metadata.authorization_endpoint);
+    assert.equal((await finish()).status, 200);
+    assert.equal(registrations.length, 0);
+    assert.equal(imports.length, 1);
+    assert.equal(imports[0].config.token_endpoint, metadata.token_endpoint);
+    // The grant is read at the version of the token endpoint that issued it.
+    assert.deepEqual(calls.filter((call) => call.url.endsWith('/me/permissions')).map((call) => call.url),
+      ['https://graph.facebook.com/v28.0/me/permissions']);
+    assert.equal(calls.some((call) => call.url === PERMISSIONS), false);
+  }, { metadata });
 });
 
 test('Meta refuses missing read capabilities', async () => {

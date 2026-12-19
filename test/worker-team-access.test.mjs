@@ -327,7 +327,7 @@ async function fixture(run, claimInput) {
     return provider.fetch(request);
   };
   return withProviderFetch(network, () => run({ ...gateway, api, serviceApi, view, draft, apply, teardown, currentTeardown,
-    headers, managementStorage, adminRequests,
+    headers, serviceHeaders, managementStorage, adminRequests,
     onSourceRequest(hook) { sourceRequestHook = hook; },
     onNetwork(hook) { networkHook = hook; },
     reloadManagement() { instances.delete('v1:management'); },
@@ -7507,6 +7507,84 @@ test('source connection checks distinguish management failure from upstream auth
   }
 }));
 
+test('a sync Cloudflare refuses reports the failure it recorded on the server, never an older Ready flag', () => fixture(async (gateway) => {
+  const installed = await installAdditionalSource(gateway);
+  const server = gateway.provider.state.servers.get(installed.serverId);
+  const syncPath = `${SERVERS_PATH}/${installed.serverId}/sync`;
+  gateway.provider.hook(({ record }) => {
+    if (record.pathname === syncPath) return envelope(null, 400);
+  });
+  const check = async () => {
+    const baseline = gateway.provider.requests.length;
+    const body = await (await gateway.api(connectionPath(installed.source.id), { method: 'POST' })).json();
+    assert.deepEqual(gateway.provider.requests.slice(baseline).filter(r => r.method !== 'GET').map(r => [r.method, r.pathname]),
+      [['POST', syncPath]]);
+    assert.equal(JSON.stringify(body).includes('synthetic-private'), false);
+    return body;
+  };
+  // An expired shared sign-in as Cloudflare records it: the sync call fails
+  // while authentication_status still reports no problem.
+  const ready = { status: server.status, error: server.error, error_details: server.error_details };
+  for (const [recorded, expected] of [
+    [{ status: 'error', error: 'synthetic-private-provider-error',
+      error_details: { status_code: 401, retryable: true, is_upstream: true, cause: 'synthetic-private-detail' } }, 'authorization_required'],
+    [{ status: 'error', error_details: { status_code: 403 } }, 'forbidden'],
+    [{ status: 'error', error_details: { status_code: 503 } }, 'unavailable'],
+  ]) {
+    Object.assign(server, { error: undefined, error_details: undefined }, recorded);
+    const body = await check();
+    assert.equal(body.state, expected, JSON.stringify(body));
+    assert.equal(body.reason, null);
+    assert.ok(Number.isFinite(Date.parse(body.checkedAt)));
+  }
+  for (const recorded of [ready, { status: 'ready', error_details: { status_code: 401 } }, { status: 'waiting' }]) {
+    Object.assign(server, { error: undefined, error_details: undefined }, recorded);
+    const body = await check();
+    assert.equal(body.state, 'unknown', JSON.stringify(recorded));
+    assert.equal(body.reason, 'check_failed');
+    assert.equal(body.checkedAt, null);
+  }
+  // A record that no longer matches this gateway's configuration proves nothing either.
+  Object.assign(server, { status: 'error', error_details: { status_code: 401 } });
+  let reads = 0;
+  gateway.provider.hook(({ record }) => {
+    if (record.pathname === syncPath) return envelope(null, 400);
+    if (record.method === 'GET' && record.pathname === `${SERVERS_PATH}/${installed.serverId}` && (reads += 1) === 2) {
+      return envelope({ ...server, hostname: 'https://foreign.example.com/mcp' });
+    }
+  });
+  assert.equal((await check()).reason, 'check_failed');
+  assert.equal(reads, 2);
+}));
+
+test('Gateway Management runs the same connection check as the dashboard', () => fixture(async (gateway) => {
+  await installManagementSource(gateway);
+  const installed = await installAdditionalSource(gateway);
+  const server = gateway.provider.state.servers.get(installed.serverId);
+  const listed = (await managementRpc(gateway, 'tools/list', {})).body.result.tools.find((tool) => tool.name === 'check_mcp_source_connection');
+  assert.deepEqual(listed.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+  const call = async (sourceId = installed.source.id) => (await managementRpc(gateway, 'tools/call',
+    { name: 'check_mcp_source_connection', arguments: { sourceId } })).body.result;
+  const before = canonicalJson([gateway.managementStorage.snapshot(SOURCES_KEY), gateway.managementStorage.snapshot(TEAM_KEY), gateway.provider.state.portal]);
+  gateway.provider.hook(({ record }) => {
+    if (record.pathname === `${SERVERS_PATH}/${installed.serverId}/sync`) return envelope({ status: 'ready' });
+  });
+  const connected = (await call()).structuredContent.result;
+  assert.equal(connected.state, 'connected', JSON.stringify(connected));
+  assert.equal(connected.sourceId, installed.source.id);
+  assert.deepEqual(connected, await (await gateway.api(connectionPath(installed.source.id), { method: 'POST' })).json()
+    .then((dashboard) => ({ ...dashboard, checkedAt: connected.checkedAt })));
+  gateway.provider.hook(({ record }) => {
+    if (record.pathname === `${SERVERS_PATH}/${installed.serverId}/sync`) return envelope(null, 400);
+  });
+  Object.assign(server, { status: 'error', error: 'synthetic-private-provider-error', error_details: { status_code: 401 } });
+  const expired = await call();
+  assert.equal(expired.structuredContent.result.state, 'authorization_required');
+  assert.equal(JSON.stringify(expired).includes('synthetic-private'), false);
+  assert.equal(canonicalJson([gateway.managementStorage.snapshot(SOURCES_KEY), gateway.managementStorage.snapshot(TEAM_KEY), gateway.provider.state.portal]), before);
+  assert.equal((await call('source-0000000000000000')).structuredContent.ok, false);
+}));
+
 test('a Portal read that says where each tool is switched on is not drift unless it contradicts the approval', () => fixture(async (gateway) => {
   const installed = await installAdditionalSource(gateway);
   const mapping = portalMapping(gateway, installed.serverId);
@@ -7772,6 +7850,228 @@ test('shared Gateway Management cannot use the operator identity to grant or rev
     members: team.members.map(member => member.email === MEMBER ? { ...member, sourceIds: [MANAGEMENT_ID] } : member),
   } });
   assert.equal(ordinary.body.result.structuredContent.ok, true, JSON.stringify(ordinary.body));
+}));
+
+const MANAGEMENT_SERVICE_KEY = 'ankka-mcp-gateway/management-service-connection/v1';
+const TOKEN_SWITCH_KEY = 'ankka-mcp-gateway/source-token-switch/v1';
+const SERVICE_TOKENS = `/client/v4/accounts/${ACCOUNT_ID}/access/service_tokens`;
+const MCP_SERVERS = `/client/v4/accounts/${ACCOUNT_ID}/access/ai-controls/mcp/servers`;
+const MANAGEMENT_TOKEN_ID = '11111111-2222-4333-8444-555555555555';
+const MANAGEMENT_CLIENT = `${'d'.repeat(32)}.access`;
+
+/**
+ * Cloudflare's side of Gateway Management's own service token: service tokens whose secret is
+ * returned only by create and rotate, and a bearer record that connects on sync only with the
+ * token's current secret. `secrets` lists every secret Cloudflare has issued.
+ */
+function managementServiceProvider(gateway, { listRefused = false } = {}) {
+  const tokens = new Map();
+  const credentials = new Map();
+  const secrets = [];
+  const issue = () => { secrets.push(`synthetic-management-secret-${secrets.length + 1}-${'x'.repeat(20)}`); return secrets.at(-1); };
+  const visible = ({ secret: _secret, ...token }) => token;
+  gateway.provider.hook(async ({ record, state }) => {
+    if (record.pathname === SERVICE_TOKENS || record.pathname.startsWith(`${SERVICE_TOKENS}/`)) {
+      if (listRefused) return envelope(null, 403);
+      const [id, action] = record.pathname.slice(SERVICE_TOKENS.length + 1).split('/');
+      if (record.pathname === SERVICE_TOKENS && record.method === 'GET') return envelope([...tokens.values()].map(visible));
+      if (record.pathname === SERVICE_TOKENS && record.method === 'POST') {
+        assert.deepEqual(Object.keys(record.body).sort(), ['duration', 'name']);
+        assert.equal(record.body.duration, 'forever');
+        const token = { id: MANAGEMENT_TOKEN_ID, name: record.body.name, client_id: MANAGEMENT_CLIENT, duration: 'forever', secret: issue() };
+        tokens.set(token.id, token);
+        return envelope({ ...visible(token), client_secret: token.secret });
+      }
+      const token = tokens.get(id);
+      if (!token) return envelope(null, 404);
+      if (action === 'rotate' && record.method === 'POST') {
+        token.secret = issue();
+        return envelope({ ...visible(token), client_secret: token.secret });
+      }
+      if (action === undefined && record.method === 'DELETE') { tokens.delete(id); return envelope({ id }); }
+      return envelope(null, 400);
+    }
+    // The Team application's retarget: a full replacement that names every attached policy again.
+    for (const base of [`/client/v4/zones/${ZONE_ID}/access/apps`, `/client/v4/accounts/${ACCOUNT_ID}/access/apps`]) {
+      const appId = record.pathname.slice(base.length + 1);
+      if (record.method !== 'PUT' || !record.pathname.startsWith(`${base}/`) || appId.includes('/') || !state.apps.has(appId)) continue;
+      const { policies: linked = [], ...app } = record.body;
+      assert.deepEqual(linked.map(({ id }) => id), state.policies.get(appId).map(({ id }) => id), 'a retarget names every policy again');
+      state.apps.set(appId, { id: appId, ...structuredClone(app) });
+      return envelope({ ...state.apps.get(appId), policies: structuredClone(state.policies.get(appId)) });
+    }
+    if (record.method === 'POST' && record.pathname === MCP_SERVERS && record.body.auth_type === 'bearer') {
+      const { auth_credentials: credential, ...body } = record.body;
+      state.servers.set(body.id, { ...body, status: 'waiting', tools: [] });
+      credentials.set(body.id, credential);
+      return envelope(state.servers.get(body.id));
+    }
+    if (!record.pathname.startsWith(`${MCP_SERVERS}/`)) return undefined;
+    const sync = record.pathname.endsWith('/sync');
+    const id = decodeURIComponent(record.pathname.slice(MCP_SERVERS.length + 1, sync ? -'/sync'.length : undefined));
+    const server = state.servers.get(id);
+    if (!server || server.auth_type !== 'bearer') return undefined;
+    if (sync && record.method === 'POST') {
+      const token = [...tokens.values()][0];
+      const policies = [...state.policies.values()].flat();
+      const admitted = token && policies.some((policy) => policy.decision === 'non_identity' &&
+        policy.include.some((rule) => rule.service_token?.token_id === token.id));
+      const working = admitted && credentials.get(id) === JSON.stringify({ headers: {
+        'cf-access-client-id': token.client_id, 'cf-access-client-secret': token.secret } });
+      Object.assign(server, working
+        ? { status: 'ready', authentication_status: 'not_required', tools: [{ name: 'get_gateway_status' }], error: undefined, error_details: undefined }
+        : { status: 'error', error: 'synthetic-private-detail', error_details: { status_code: 401 }, tools: [] });
+      return envelope(server);
+    }
+    if (record.method === 'PUT' && Object.keys(record.body ?? {}).join() === 'auth_credentials') {
+      credentials.set(id, record.body.auth_credentials);
+      return envelope(server);
+    }
+    return undefined;
+  });
+  return { tokens, credentials, secrets };
+}
+
+const managementSwitch = (gateway, operation) => gateway.api('/api/sources').then((response) => response.json())
+  .then(({ revision }) => gateway.api(`/api/sources/${MANAGEMENT_ID}/service-token`, { method: 'POST', body: { schemaVersion: 1, revision, operation } }));
+
+async function serviceRpc(gateway, method, params, token = {}) {
+  const response = await worker.fetch(new Request(`${MANAGEMENT_ORIGIN}/api/mcp`, {
+    method: 'POST', headers: await gateway.serviceHeaders({ clientId: MANAGEMENT_CLIENT, aud: MANAGEMENT_AUDIENCE, ...token }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  }), gateway.env);
+  return { response, body: response.headers.get('content-type')?.includes('json') ? await response.json() : null };
+}
+
+test('Gateway Management moves to its own service token without a sign-in, and the secret reaches only Cloudflare', () => fixture(async gateway => {
+  const { server, application, portalApplication } = await installManagementSource(gateway, ['get_gateway_status'], null, true);
+  const cloudflare = managementServiceProvider(gateway);
+  // Before the switch no service token is admitted at all.
+  assert.equal((await serviceRpc(gateway, 'tools/list', {})).response.status, 401);
+
+  // Each request stays well inside a Worker invocation's 50 subrequests.
+  let calls = gateway.provider.requests.length;
+  const started = await managementSwitch(gateway, 'start');
+  assert.equal(started.status, 200, await started.clone().text());
+  assert.ok(gateway.provider.requests.length - calls <= 40, `start made ${gateway.provider.requests.length - calls} provider calls`);
+  const startedBody = await started.text();
+  const pending = JSON.parse(startedBody).tokenSwitch;
+  assert.equal(pending.sourceId, MANAGEMENT_ID);
+  assert.equal(pending.managed, true);
+  assert.equal(pending.phase, 'credential');
+  assert.equal(pending.reason, 'source_credential_settling');
+  const tokenServerId = pending.credentialTarget.serverId;
+  assert.notEqual(tokenServerId, server.id);
+  assert.equal(cloudflare.secrets.length, 1);
+  assert.equal(cloudflare.credentials.get(tokenServerId), JSON.stringify({ headers: {
+    'cf-access-client-id': MANAGEMENT_CLIENT, 'cf-access-client-secret': cloudflare.secrets[0] } }));
+  // Exactly that token is admitted, on the gateway's own management application only.
+  const servicePolicies = gateway.provider.state.policies.get(application.id).filter((policy) => policy.decision === 'non_identity');
+  assert.equal(servicePolicies.length, 1);
+  assert.deepEqual(servicePolicies[0].include, [{ service_token: { token_id: MANAGEMENT_TOKEN_ID } }]);
+  assert.equal(gateway.provider.state.policies.get(portalApplication.id).some((policy) => policy.decision === 'non_identity'), false);
+  // Saved state and the answer name the token, never its secret.
+  const record = gateway.managementStorage.snapshot(MANAGEMENT_SERVICE_KEY);
+  assert.deepEqual({ ...record, writtenAt: null }, { schemaVersion: 1, actorEmail: ADMIN, tokenId: MANAGEMENT_TOKEN_ID,
+    clientId: MANAGEMENT_CLIENT, policyId: servicePolicies[0].id, writtenAt: null });
+  for (const text of [startedBody, canonicalJson(record), canonicalJson(gateway.managementStorage.snapshot(TOKEN_SWITCH_KEY)),
+    canonicalJson(gateway.managementStorage.snapshot(SOURCES_KEY))]) assert.equal(text.includes('synthetic-management-secret'), false);
+  // Cloudflare can connect with the token before the Portal moves; nothing else can.
+  assert.equal((await serviceRpc(gateway, 'tools/list', {})).response.status, 200);
+  assert.equal((await serviceRpc(gateway, 'tools/list', {}, { clientId: SERVICE_CLIENT })).response.status, 401);
+  assert.equal((await serviceRpc(gateway, 'tools/list', {}, { aud: gateway.env.CF_ACCESS_AUD })).response.status, 401);
+
+  calls = gateway.provider.requests.length;
+  const finished = await managementSwitch(gateway, 'continue');
+  assert.equal(finished.status, 200, await finished.clone().text());
+  assert.ok(gateway.provider.requests.length - calls <= 40, `continue made ${gateway.provider.requests.length - calls} provider calls`);
+  const sources = await finished.json();
+  assert.equal(sources.tokenSwitch, null);
+  const installed = sources.sources.find((source) => source.id === MANAGEMENT_ID);
+  assert.equal(installed.authMode, 'access_service_token');
+  assert.equal(installed.onBehalfOfUser, false);
+  assert.equal(gateway.provider.state.servers.has(server.id), false);
+  assert.equal(portalMapping(gateway, tokenServerId).on_behalf, false);
+  assert.deepEqual(gateway.provider.state.apps.get(portalApplication.id).destinations, [{ type: 'via_mcp_server_portal', mcp_server_id: tokenServerId }]);
+  assert.equal(cloudflare.secrets.length, 1, 'a working token is not rotated again');
+  // A call with the token acts as the administrator who turned it on, with the source's own tool allowlist.
+  const called = await serviceRpc(gateway, 'tools/call', { name: 'get_gateway_status' });
+  assert.equal(called.body.result.structuredContent.ok, true, JSON.stringify(called.body));
+  assert.equal((await serviceRpc(gateway, 'tools/call', { name: 'get_gateway_team' })).body.error.code, -32602);
+  assert.equal((await serviceRpc(gateway, 'tools/call', { name: 'get_gateway_status' }, { clientId: SERVICE_CLIENT })).response.status, 401);
+  assert.equal((await serviceRpc(gateway, 'tools/call', { name: 'get_gateway_status' }, { email: MEMBER, identityHeader: MEMBER })).response.status, 401);
+  // The dashboard and the operator's own sign-in keep working.
+  assert.equal((await managementRpc(gateway, 'tools/call', { name: 'get_gateway_status' })).body.result.structuredContent.ok, true);
+
+  // Renewing replaces the secret, keeps the client ID and writes it again.
+  const renewed = await managementSwitch(gateway, 'renew');
+  assert.equal(renewed.status, 200, await renewed.clone().text());
+  assert.equal(cloudflare.secrets.length, 2);
+  assert.equal(cloudflare.credentials.get(tokenServerId), JSON.stringify({ headers: {
+    'cf-access-client-id': MANAGEMENT_CLIENT, 'cf-access-client-secret': cloudflare.secrets[1] } }));
+  assert.equal(gateway.provider.state.servers.get(tokenServerId).status, 'ready');
+  assert.equal(canonicalJson(gateway.managementStorage.snapshot(MANAGEMENT_SERVICE_KEY)).includes('synthetic-management-secret'), false);
+}));
+
+test('after the switch Team still edits Gateway Management, and removing the gateway deletes the token and its policy first', () => fixture(async gateway => {
+  const { application, portalApplication } = await installManagementSource(gateway, ['get_gateway_status'], null, true);
+  const cloudflare = managementServiceProvider(gateway);
+  assert.equal((await managementSwitch(gateway, 'start')).status, 200);
+  const finished = await managementSwitch(gateway, 'continue');
+  assert.equal(finished.status, 200, await finished.clone().text());
+  // A Team save still rewrites the two Team policies and leaves the Service Auth policy alone.
+  const team = await gateway.view();
+  team.members.find(member => member.email === MEMBER).sourceIds.push(MANAGEMENT_ID);
+  team.members.forEach(member => member.sourceIds.sort());
+  const assigned = await gateway.api('/api/team-actions', { method: 'POST', body: {
+    schemaVersion: 1, expectedRevision: team.revision, members: team.members,
+  } });
+  assert.equal(assigned.status, 200, await assigned.clone().text());
+  assert.ok(gateway.provider.state.policies.get(portalApplication.id)[0].include.some(rule => rule.email?.email === MEMBER));
+  const servicePolicy = () => gateway.provider.state.policies.get(application.id)?.filter((policy) => policy.decision === 'non_identity') ?? [];
+  assert.deepEqual(servicePolicy().map((policy) => policy.include), [[{ service_token: { token_id: MANAGEMENT_TOKEN_ID } }]]);
+  assert.equal((await serviceRpc(gateway, 'tools/call', { name: 'get_gateway_status' })).body.result.structuredContent.ok, true);
+  // An assigned member's own identity is still not the shared connection.
+  assert.equal((await managementRpc(gateway, 'tools/call', { name: 'get_gateway_status' }, { email: MEMBER })).response.status, 401);
+
+  // Removal accepts only the policies its receipts name: the token and its policy leave before the handoff.
+  const { prepared } = await gateway.currentTeardown();
+  assert.equal(prepared.status, 200, await prepared.clone().text());
+  assert.equal(cloudflare.tokens.size, 0);
+  assert.deepEqual(servicePolicy(), []);
+  assert.equal(gateway.managementStorage.snapshot(MANAGEMENT_SERVICE_KEY), undefined);
+  assert.equal((await serviceRpc(gateway, 'tools/list', {})).response.status, 401);
+}));
+
+test('Gateway Management refuses its service token when the management token cannot manage service tokens', () => fixture(async gateway => {
+  const { server } = await installManagementSource(gateway, ['get_gateway_status'], null, true);
+  managementServiceProvider(gateway, { listRefused: true });
+  const baseline = gateway.provider.requests.length;
+  const refused = await managementSwitch(gateway, 'start');
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).error, 'management_service_permission_missing');
+  assertNoMutation(gateway.provider, baseline);
+  assert.equal(gateway.managementStorage.snapshot(TOKEN_SWITCH_KEY), undefined);
+  assert.equal(gateway.managementStorage.snapshot(MANAGEMENT_SERVICE_KEY), undefined);
+  assert.equal(gateway.provider.state.servers.has(server.id), true);
+}));
+
+test('cancelling Gateway Management\'s switch deletes its token, its policy and the new record', () => fixture(async gateway => {
+  const { server, application } = await installManagementSource(gateway, ['get_gateway_status'], null, true);
+  const cloudflare = managementServiceProvider(gateway);
+  assert.equal((await managementSwitch(gateway, 'start')).status, 200);
+  const tokenServerId = gateway.managementStorage.snapshot(TOKEN_SWITCH_KEY).tokenServerId;
+  assert.equal(cloudflare.tokens.size, 1);
+  const cancelled = await managementSwitch(gateway, 'rollback');
+  assert.equal(cancelled.status, 200, await cancelled.clone().text());
+  assert.equal((await cancelled.json()).tokenSwitch, null);
+  assert.equal(cloudflare.tokens.size, 0);
+  assert.equal(gateway.provider.state.policies.get(application.id).some((policy) => policy.decision === 'non_identity'), false);
+  assert.equal(gateway.provider.state.servers.has(tokenServerId), false);
+  assert.equal(gateway.managementStorage.snapshot(MANAGEMENT_SERVICE_KEY), undefined);
+  assert.equal(portalMapping(gateway, server.id).on_behalf, false);
+  assert.equal((await serviceRpc(gateway, 'tools/list', {})).response.status, 401);
+  assert.equal((await managementRpc(gateway, 'tools/call', { name: 'get_gateway_status' })).body.result.structuredContent.ok, true);
 }));
 
 for (const interrupted of [false, true]) {
