@@ -224,6 +224,15 @@ MCP server record. Draft deletion requires no
 provider credential. Managed BigQuery bridge deletion is not a routine token
 operation: its Worker and stored Google key require separate authorization.
 
+The Analytics page shows how much your gateway is used. Each
+`GET /api/analytics` checks administrator identity, then reads Cloudflare's
+[daily tool-call counts](https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/ai_controls/subresources/mcp/)
+for your gateway's own MCP Portal and for each installed connector's server.
+The **MCP Portals** permission the token already carries covers these reads,
+so the token needs nothing added. The counts are totals per UTC day: they name
+no person and no tool. Your gateway stores none of them and sends nothing to
+Ankka. Each single call stays in your Portal's logs in Cloudflare.
+
 The Sources page checks connection health when opened and when you select
 **Check connections**. Each `POST /api/sources/:sourceId/connection` checks
 administrator identity, same origin, saved resource ownership, and the exact
