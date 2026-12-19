@@ -126,6 +126,13 @@ Portal mapping. It raises the minimum compatible runtime before changing the
 mapping. If the operator credential needs renewal, use **Reconnect** afterwards.
 New drafts use shared mode; unfinished older installations keep their recorded
 mode until completed and migrated.
+A shared connection is an operator sign-in that Cloudflare ends 14 days after
+it was made. **Keep connected**, under Gateway Management in Sources, replaces
+it with an Access service token your gateway creates for itself, which does
+not expire. Calls through the Portal then act as the administrator who turned
+it on. See [Gateway Management's own service
+token](SERVICE_TOKEN_SOURCES.md#gateway-management).
+
 Managed OAuth must allow the gateway’s `/__ankka/source-oauth/callback` and
 `/api/mcp/oauth/callback` URLs, the shared Cloudflare callback, and the exact
 Cloudflare dashboard callback for this account and server. New apps include these
@@ -334,8 +341,9 @@ PY
 This is a cached **human Access session**, not unattended service-token access.
 The existing `ANKKA_SERVICE_CLIENT_ID` support permits only its fixed management
 REST routes; it does not currently include diagnostics, and Management MCP
-rejects service identities. Creating a service token alone will not enable this
-recipe. See [agent lifecycle credentials](AGENT_LIFECYCLE.md#credentials) for
+rejects that identity. The only service token Management MCP admits is the one
+your gateway created for its own Portal connection, which you cannot use from
+a shell. Creating a service token alone will not enable this recipe. See [agent lifecycle credentials](AGENT_LIFECYCLE.md#credentials) for
 the existing service-identity boundary.
 
 ### Identify the rejecting layer before retrying

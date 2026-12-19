@@ -113,6 +113,8 @@ const managedSourcesSchema = v.strictObject({
     reason: v.nullable(v.string()),
     credentialTarget: credentialTargetSchema,
     canRollback: v.boolean(),
+    // Gateway Management: the gateway creates and writes the token itself, so there is no command to show.
+    managed: v.optional(v.literal(true)),
   }))),
   sources: v.array(managedSourceSchema),
 })
@@ -511,7 +513,7 @@ const runtimePreparedActionSchema = v.strictObject({
 const errorResponseSchema = v.object({ error: v.string() })
 
 export type SourceAuthMode = v.InferOutput<typeof sourceAuthModeSchema>
-export type ServiceTokenSwitchOperation = 'start' | 'continue' | 'rollback'
+export type ServiceTokenSwitchOperation = 'start' | 'continue' | 'rollback' | 'renew'
 export type ServiceTokenSwitch = NonNullable<ManagedSources['tokenSwitch']>
 export type SourceStatus = v.InferOutput<typeof sourceStatusSchema>
 export type RuntimeOperation = v.InferOutput<typeof runtimeOperationSchema>
@@ -725,6 +727,7 @@ const ERROR_MESSAGES = new Map([
   ['source_switch_provider_unavailable', 'Cloudflare did not answer every read the switch needs. Nothing new was changed. Continue to try again.'],
   ['source_switch_recovery_required', 'The switch could not confirm its last step. Continue to resume from the saved progress, or roll back while the sign-in record exists.'],
   ['source_switch_rollback_unavailable', 'The sign-in record is already gone, so the switch can only continue.'],
+  ['management_service_permission_missing', 'Your gateway’s management token cannot create Access service tokens. In Settings, replace it with a token that also has Access: Service Tokens Edit, then try again. Nothing was changed.'],
   // An installation that waits for the operator is not a failed request: say what it waits for.
   ['source_credential_required', 'The connector’s server record has no working service token yet. Write the token into it as shown below, then continue.'],
   ['source_connection_required', 'The connector is installed with nothing enabled and nobody assigned. Connect it in Cloudflare, then continue below.'],
@@ -758,6 +761,7 @@ const ERROR_MESSAGES = new Map([
   ['teardown_teams_present', 'Delete your teams on the Team page first. Removal does not delete their Cloudflare Access groups.'],
   ['teardown_agents_present', 'Remove or turn off your agents on the Team page first. Removal does not delete their Cloudflare Access policies.'],
   ['teardown_connect_page_present', 'Turn off team connect pages first. Removal does not delete their Cloudflare Access application.'],
+  ['teardown_management_service_present', 'Your gateway could not delete Gateway Management’s own service token and its Access policy. Check the management token in Settings, then start removal again.'],
   ['connect_unavailable', 'The connect page settings could not be read. Refresh and try again.'],
   ['connect_examples_invalid', 'Each question needs 1–600 characters and each answer description up to 300, and an example can name at most four installed connectors.'],
   ['connect_examples_revision_conflict', 'The examples changed in another tab. Refresh before saving again.'],

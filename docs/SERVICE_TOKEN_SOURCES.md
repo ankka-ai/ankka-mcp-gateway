@@ -18,13 +18,53 @@ The gateway offers **Use an Access service token** only when the endpoint is
 covered by a self-hosted Access application in the gateway's own Cloudflare
 account. It reads your account's Access applications with the management token
 to check this, when you inspect the endpoint and again before it creates
-anything. Hostnames of the gateway itself never qualify. This keeps the
+anything. Hostnames of the gateway itself never qualify; [Gateway
+Management](#gateway-management) has its own switch below. This keeps the
 credential to an Access service token for an Access-protected origin in the
 same account: the mode is not a general way to send a bearer token to any server.
 
 An endpoint whose Access application has Managed OAuth turned off cannot be
 inspected without the token. Inspection then reports that it needs a service
 token, and its tools are listed once the token works.
+
+## Gateway Management
+
+Gateway Management is served by your gateway itself, so there is no origin of
+yours to hold a token and nothing for you to write. In **Connectors**, expand
+Gateway Management and choose **Keep connected**. It needs the shared
+connection and a management token with **Access: Service Tokens Edit**.
+
+Your gateway then does the steps below by itself:
+
+1. It creates the new server record, as for any switch.
+2. It creates one Access service token in your account, with no expiry, named
+   `ankka-<installation id>-management`, and adds a Service Auth policy with
+   the same name to its own management application. The policy includes
+   exactly that token.
+3. It writes the token into the new record and waits for Cloudflare to report
+   it Ready. The secret is sent to Cloudflare in that one request and is not
+   kept anywhere else. See the [security model](SECURITY_MODEL.md#credentials).
+4. It moves the Portal and the Team application, and deletes the sign-in
+   record, as described under [Switching a connector from a shared
+   sign-in](#switching-a-connector-from-a-shared-sign-in).
+
+The dashboard requests each next step a few seconds after the last one, so the
+switch normally finishes without another click. **Cancel** before the move
+deletes the new record, the policy and the token.
+
+Afterwards there is no sign-in to renew. Calls through your Portal act as the
+administrator who turned this on. Gateway Management's tool names in your
+Portal change once, and connected clients approve it once more.
+
+**Renew token** rotates the secret in Cloudflare, keeps the client ID and
+writes the new secret. Use it when the connection check shows **Service token
+rejected**, or after someone deleted the token or its policy in Cloudflare: a
+missing token or policy is created again. The renewing administrator becomes
+the one the token acts as.
+
+A token whose creation answer was lost is found again by its name, and its
+secret is replaced before it is written, so a repeated request never leaves a
+second token.
 
 ## What you do in Cloudflare
 
