@@ -262,8 +262,8 @@ the gateway; existing connector receipts are not rewritten automatically.
 
 For `https://mcp.facebook.com/ads`, authorization requests only
 `ads_mcp_management` and `ads_read`. The gateway permits Meta's exact reviewed
-OAuth endpoints across its three hosts, then checks the token's actual
-permissions at the fixed Graph API `/v27.0/me/permissions` endpoint before
+OAuth endpoints across its three hosts at any Graph API version, then checks
+the token's actual permissions at the Graph API `/me/permissions` endpoint before
 importing it into Cloudflare. Only those two granted permissions and Facebook's
 default `public_profile` identity permission are accepted. Missing reads,
 additional grants, unavailable permission evidence, and endpoint changes stop

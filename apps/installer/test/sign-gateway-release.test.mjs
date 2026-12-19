@@ -577,7 +577,6 @@ describe('offline gateway release signing and R2 object plan', () => {
 
 describe.each([
   ['GOOGLE_TOKEN_ENDPOINT', 'https://oauth2.googleapis.com/token'],
-  ['META_ADS_TOKEN_ENDPOINT', 'https://graph.facebook.com/v27.0/oauth/access_token'],
   ['UnsupportedTokenType', 'unsupported_token_type'],
 ])('embedded authorization protocol metadata: %s', (identifier, literal) => {
   it('accepts only the fixed public protocol assignment', async () => {

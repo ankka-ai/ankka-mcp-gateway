@@ -62,7 +62,8 @@ are never enabled automatically.
 
 Before importing a token, the gateway checks any scope reported in the token
 response and makes a bounded GET to
-`https://graph.facebook.com/v27.0/me/permissions`, with the token in the
+`https://graph.facebook.com/<version>/me/permissions`, at the Graph API version
+of the token endpoint that issued the token, with the token in the
 Authorization header. This check also covers responses that omit OAuth scope
 and app grants left over from an earlier login. The response must confirm both
 required permissions and no additional granted permission except Facebook's
@@ -102,24 +103,23 @@ Meta's public discovery advertises public-client dynamic registration, PKCE
 S256, authorization-code and refresh-token grants. Advertising registration does
 not make it available to arbitrary clients: two synthetic probes on 2026-09-24,
 including a minimal registration request, were refused. The gateway accepts only
-this issuer and these exact endpoints for the exact Meta Ads resource:
+this issuer and these hosts and paths for the exact Meta Ads resource, at any
+Graph API version written as `v<major>.<minor>`:
 
 | Purpose | URL |
 | --- | --- |
 | Issuer | `https://www.facebook.com/ads` |
-| Authorization | `https://www.facebook.com/v27.0/dialog/oauth` |
-| Token exchange | `https://graph.facebook.com/v27.0/oauth/access_token` |
+| Authorization | `https://www.facebook.com/<version>/dialog/oauth` |
+| Token exchange | `https://graph.facebook.com/<version>/oauth/access_token` |
 | Registration | `https://mcp.facebook.com/.well-known/register/ads` |
 
-Endpoint or API-version changes require review and an update. Meta moved these
-endpoints from `v26.0` to `v27.0` between 2026-09-24 and 2026-12-19; its
-metadata read on 2026-12-19 was otherwise unchanged, except that
-`grant_types_supported` listed only `authorization_code`. When Meta serves the
-same endpoints at a version this release has not reviewed, sign-in stops before
-anything is sent to Meta: the dialog says the provider moved to a newer API
-version, and `diagnose_mcp_source` records stage `discovery` with reason
-`provider_api_version_changed`. Check for a gateway update. Any other endpoint
-difference is refused as before, without that reason. This exception
+The version is not pinned. Meta moved these endpoints from `v26.0` to `v27.0`
+between 2026-09-24 and 2026-12-19 without notice, and an exact pin stopped
+every sign-in until the gateway was updated. A newer version at the same hosts
+and paths is therefore accepted without review of that version. Any other
+difference, such as another host, path, query or a malformed version, is
+refused and requires review and an update. Meta's metadata read on 2026-12-19
+listed only `authorization_code` under `grant_types_supported`. This exception
 does not permit other providers to send credentials across arbitrary origins.
 The registration endpoint is checked as metadata but never called for Meta.
 The authorization-server metadata request identifies itself with the

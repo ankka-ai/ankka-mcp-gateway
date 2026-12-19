@@ -6332,7 +6332,7 @@ async function discoverSourceOauth(sourceUrl) {
   }
   if (!validSourceResourceMetadata(resourceMetadata, sourceUrl)) sourceOauthFailure();
   if (sourceUrl === META_ADS_MCP_URL && (resourceMetadata.authorization_servers.length !== 1 ||
-      resourceMetadata.authorization_servers[0] !== META_ADS_OAUTH.issuer)) sourceOauthFailure();
+      resourceMetadata.authorization_servers[0] !== META_ADS_ISSUER)) sourceOauthFailure();
   const issuer = oauthEndpoint(resourceMetadata.authorization_servers[0]);
   if (!issuer) sourceOauthFailure();
   // Meta redirects unidentified Workers requests to unsupportedbrowser. Identify
@@ -6349,15 +6349,8 @@ async function discoverSourceOauth(sourceUrl) {
   const endpoints = {};
   for (const name of ['authorization_endpoint', 'token_endpoint', 'registration_endpoint']) {
     const endpoint = oauthEndpoint(metadata[name]);
-    // Meta's endpoints are pinned, API version included. The same endpoint at
-    // another version is a provider change this release has not reviewed, and
-    // is named as such; it is refused like any other difference.
-    if (endpoint && sourceUrl === META_ADS_MCP_URL && metadata[name] !== META_ADS_OAUTH[name] &&
-        metaApiPath(metadata[name]) === metaApiPath(META_ADS_OAUTH[name])) {
-      sourceOauthDiagnosticFailure('discovery', 'provider_api_version_changed', 200, 'source_oauth_provider_changed');
-    }
     if (!endpoint || (sourceUrl === META_ADS_MCP_URL
-      ? metadata[name] !== META_ADS_OAUTH[name]
+      ? !isText(metadata[name]) || !META_ADS_ENDPOINTS[name].test(metadata[name])
       : endpoint.origin !== issuer.origin)) sourceOauthFailure();
     endpoints[name] = endpoint.href;
   }
@@ -6376,24 +6369,19 @@ const GORGIAS_MCP_URL = 'https://mcp.gorgias.com/mcp';
 const GORGIAS_IDENTITY = ['openid', 'email', 'profile', 'offline'];
 const GORGIAS_DEFAULT = [...GORGIAS_IDENTITY, 'tickets:read'];
 const META_ADS_MCP_URL = 'https://mcp.facebook.com/ads';
-const META_ADS_TOKEN_ENDPOINT = 'https://graph.facebook.com/v27.0/oauth/access_token';
+const META_ADS_ISSUER = 'https://www.facebook.com/ads';
 // Meta's reviewed OAuth endpoints span three origins. Keep this exception
-// specific to this resource and these exact endpoints, including API version.
-const META_ADS_OAUTH = Object.freeze({
-  issuer: 'https://www.facebook.com/ads',
-  authorization_endpoint: 'https://www.facebook.com/v27.0/dialog/oauth',
-  token_endpoint: META_ADS_TOKEN_ENDPOINT,
-  registration_endpoint: 'https://mcp.facebook.com/.well-known/register/ads',
+// specific to this resource and these exact hosts and paths. Meta moves the
+// Graph API version in them without notice, so any version is accepted.
+const META_ADS_ENDPOINTS = Object.freeze({
+  authorization_endpoint: /^https:\/\/www\.facebook\.com\/v[0-9]{1,3}\.[0-9]{1,2}\/dialog\/oauth$/u,
+  token_endpoint: /^https:\/\/graph\.facebook\.com\/(v[0-9]{1,3}\.[0-9]{1,2})\/oauth\/access_token$/u,
+  registration_endpoint: /^https:\/\/mcp\.facebook\.com\/\.well-known\/register\/ads$/u,
 });
-/** A Meta endpoint with its Graph API version replaced, to tell a version move from any other change. */
-function metaApiPath(endpoint) {
-  return isText(endpoint) ? endpoint.replace(/\/v[0-9]{1,3}\.[0-9]{1,2}\//u, '/v0.0/') : null;
-}
 const META_ADS_READ_SCOPES = Object.freeze(['ads_mcp_management', 'ads_read']);
 // Facebook Login can include its default identity permission without a request.
 // No other unrequested permission, including other read scopes, is accepted.
 const META_ADS_GRANTED_SCOPES = Object.freeze([...META_ADS_READ_SCOPES, 'public_profile']);
-const META_ADS_PERMISSIONS_URL = 'https://graph.facebook.com/v27.0/me/permissions';
 
 // The dashboard and Management handoff share one permission preview and
 // re-discover the supported list on submission. No provider call registers
@@ -6454,11 +6442,14 @@ function verifySourceOauthScope(sourceUrl, scope, requested, stage = 'client_reg
   if (reason) sourceOauthDiagnosticFailure(stage, reason, stage === 'token_response' ? 200 : null, 'source_oauth_scope_unsupported');
 }
 
-async function metaAdsGrantedScope(accessToken) {
+async function metaAdsGrantedScope(accessToken, tokenEndpoint) {
   // Inspect the actual app grant even if the token response declares scope:
   // a previous Facebook login may have granted more than this request asked for.
-  // The token stays in memory and goes only to this fixed provider endpoint.
-  const permissions = await oauthJson(META_ADS_PERMISSIONS_URL, {
+  // The token stays in memory and goes only to this fixed provider endpoint,
+  // at the Graph API version of the token endpoint that issued it.
+  const version = isText(tokenEndpoint) ? META_ADS_ENDPOINTS.token_endpoint.exec(tokenEndpoint)?.[1] : null;
+  if (!version) sourceOauthFailure();
+  const permissions = await oauthJson(`https://graph.facebook.com/${version}/me/permissions`, {
     headers: { accept: 'application/json', authorization: `Bearer ${accessToken}` },
   }, 'permission_check');
   // The read succeeded; a refusal past this point is about the grant itself.
@@ -6762,7 +6753,7 @@ async function finishSourceOauth(storage, env, input) {
   let confirmedScope = response.scope;
   if (context.source.url === META_ADS_MCP_URL) {
     if (confirmedScope !== undefined) verifySourceOauthScope(context.source.url, confirmedScope, attempt.config.scopes_supported);
-    confirmedScope = await metaAdsGrantedScope(response.access_token);
+    confirmedScope = await metaAdsGrantedScope(response.access_token, attempt.config.token_endpoint);
   }
   verifySourceOauthScope(context.source.url, confirmedScope, attempt.config.scopes_supported, 'token_response');
   if (attempt.actionId === null && confirmedScope !== undefined) verifyReconnectScope(context.source.url, confirmedScope, attempt.config.scopes_supported);
