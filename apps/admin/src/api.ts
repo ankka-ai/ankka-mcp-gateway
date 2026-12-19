@@ -453,6 +453,27 @@ const teamSchema = v.strictObject({
   proposedAgents: v.optional(v.nullable(agentGrantsSchema), null),
 })
 /** The gateway's own page that shows a team how to connect, at this path on the dashboard host. */
+/** The trailing windows the gateway reads from Cloudflare, in days. */
+export const ANALYTICS_WINDOWS = [7, 30, 90] as const
+export type AnalyticsWindow = typeof ANALYTICS_WINDOWS[number]
+export type AnalyticsStatus = 'all' | 'error'
+const dayCountsSchema = v.pipe(v.array(v.pipe(v.number(), v.integer(), v.minValue(0))), v.maxLength(90))
+const toolCallAnalyticsSchema = v.pipe(v.strictObject({
+  schemaVersion: v.literal(1),
+  status: v.picklist(['all', 'error']),
+  /** UTC calendar days, oldest first. */
+  days: v.pipe(v.array(v.pipe(v.string(), v.regex(/^\d{4}-\d{2}-\d{2}$/u))), v.minLength(1), v.maxLength(90)),
+  /** Calls through the gateway's Portal, one count per day. */
+  counts: dayCountsSchema,
+  /** Each installed connector's own calls; null when Cloudflare did not answer for it. */
+  sources: v.pipe(v.array(v.strictObject({
+    sourceId: v.pipe(v.string(), v.regex(/^source-[a-f0-9]{16}$/u)),
+    counts: v.nullable(dayCountsSchema),
+  })), v.maxLength(32)),
+}), v.check(value => value.counts.length === value.days.length &&
+  value.sources.every(source => source.counts === null || source.counts.length === value.days.length)))
+export type ToolCallAnalytics = v.InferOutput<typeof toolCallAnalyticsSchema>
+
 export const CONNECT_PAGE_PATH = '/__ankka/connect'
 export const CONNECT_EXAMPLES_MAX = 60
 export const CONNECT_PROMPT_MAX = 600
@@ -573,6 +594,8 @@ export interface GatewayAdminApi {
   prepareTeamAction(expectedRevision: number, members: TeamMember[], teams?: TeamGrant[], agents?: AgentGrant[]): Promise<TeamActionResult>
   getTeamAction(actionId: string): Promise<TeamAction>
   cancelTeamAction(actionId: string): Promise<TeamAction>
+  /** Cloudflare's daily tool-call counts of one status, for the gateway and for each installed connector. Counts name no person and no tool. */
+  getAnalytics(days: AnalyticsWindow, status: AnalyticsStatus): Promise<ToolCallAnalytics>
   /** Saved example questions and whether the connect page's Access application is on. */
   getConnect(): Promise<ConnectState>
   /** Replaces every example question at once; refused when another tab saved first. */
@@ -652,6 +675,7 @@ const ERROR_MESSAGES = new Map([
   ['access_required', 'Your Cloudflare Access session is no longer active. Sign in again and refresh.'],
   ['origin_required', 'Reload this management page before making changes.'],
   ['management_credential_required', 'Add a valid management token in Settings before installing connectors.'],
+  ['analytics_unavailable', 'Cloudflare did not return usage numbers. Try again in a moment.'],
   ['management_credential_action_conflict', 'Your gateway has an unfinished connector installation, update, removal, Team change or management token change. Finish it, or wait for its approval to expire (ten minutes at most), then try again.'],
   ['management_credential_unavailable', 'Your gateway could not reach its management state. Try again in a moment.'],
   ['team_conflict', 'Team access changed in another tab. Refresh before preparing another change.'],
@@ -895,6 +919,9 @@ export class HttpGatewayAdminApi implements GatewayAdminApi {
     return this.#request(`/api/team-actions/${encodeURIComponent(actionId)}`, teamActionSchema, {
       method: 'DELETE', body: '{}',
     })
+  }
+  getAnalytics(days: AnalyticsWindow, status: AnalyticsStatus): Promise<ToolCallAnalytics> {
+    return this.#request(`/api/analytics?days=${days}&status=${status}`, toolCallAnalyticsSchema)
   }
   getConnect(): Promise<ConnectState> { return this.#request('/api/connect', connectStateSchema) }
 

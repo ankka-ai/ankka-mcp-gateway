@@ -28,6 +28,9 @@
   --color-info-soft: #1c2a39;
   --color-danger: #f09b96;
   --color-danger-soft: #382222;
+  /* Chart marks. The pair passes the colour-vision and contrast checks on the card surface (#202020). */
+  --color-chart-calls: #338ced;
+  --color-chart-failed: #eb6263;
 
   --color-kumo-canvas: #191919;
   --color-kumo-base: #191919;

@@ -1,4 +1,4 @@
-import { ArrowUpRight, Database, GearSix, PlugsConnected, Users, WarningCircle, X } from '@phosphor-icons/react'
+import { ArrowUpRight, ChartBar, Database, GearSix, PlugsConnected, Users, WarningCircle, X } from '@phosphor-icons/react'
 import { Link, Outlet, useLocation } from '@tanstack/react-router'
 import { LifecycleScreen } from './LifecycleScreen'
 import type { ComponentType } from 'react'
@@ -7,7 +7,7 @@ import { BrandMark } from './BrandMark'
 import { Button } from './Button'
 import { DashboardSkeleton } from './DashboardSkeleton'
 
-type AppPath = '/sources' | '/team' | '/connect' | '/settings'
+type AppPath = '/sources' | '/team' | '/connect' | '/analytics' | '/settings'
 
 interface NavItem {
   to: AppPath
@@ -19,6 +19,7 @@ const navigation: NavItem[] = [
   { to: '/sources', label: 'Connectors', icon: Database },
   { to: '/team', label: 'Team', icon: Users },
   { to: '/connect', label: 'Connect pages', icon: PlugsConnected },
+  { to: '/analytics', label: 'Analytics', icon: ChartBar },
   { to: '/settings', label: 'Settings', icon: GearSix },
 ]
 
@@ -32,7 +33,7 @@ export function AppShell() {
   const { error, hasLoaded, isBusy, isLoading, reload, clearError, prepareTeardownAction, removal, status, update } = useGateway()
   const pathname = useLocation({ select: location => location.pathname })
   const initialLoading = isLoading && !hasLoaded
-  const page = pathname === '/team' ? 'team' : pathname === '/settings' ? 'settings' : 'sources'
+  const page = pathname === '/team' ? 'team' : pathname === '/settings' ? 'settings' : pathname === '/analytics' ? 'analytics' : 'sources'
 
   // The way back into a removal whose page was lost: the consent Settings starts, resumed from the gateway's saved progress.
   const continueRemoval = async () => {

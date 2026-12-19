@@ -1,7 +1,7 @@
 import { PageHeader } from './PageHeader'
 
-type DashboardPage = 'sources' | 'team' | 'settings'
-const titles = { sources: 'Connectors', team: 'Team', settings: 'Settings' }
+type DashboardPage = 'sources' | 'team' | 'settings' | 'analytics'
+const titles = { sources: 'Connectors', team: 'Team', settings: 'Settings', analytics: 'Analytics' }
 
 function Placeholder({ className = '' }: { className?: string }) {
   return <div className={`dashboard-skeleton-block rounded-md ${className}`} />
@@ -19,6 +19,12 @@ export function DashboardSkeleton({ page, showHeader = true }: { page: Dashboard
           <Placeholder className="hidden h-10 w-28 sm:block" />
         </div>
         <div className="flex justify-between gap-4"><Placeholder className="h-9 w-44" /><Placeholder className="h-9 w-52 max-w-[45%]" /></div>
+      </> : null}
+      {page === 'analytics' ? <>
+        <div className="grid gap-4 sm:grid-cols-3">
+          {[0, 1, 2].map(index => <div key={index} className="surface-card space-y-3 p-5"><Placeholder className="h-4 w-24" /><Placeholder className="h-8 w-20" /><Placeholder className="h-3 w-28" /></div>)}
+        </div>
+        <div className="surface-card p-5 sm:p-6"><Placeholder className="h-4 w-36" /><Placeholder className="mt-5 h-48 w-full" /></div>
       </> : null}
       {page === 'settings' ? <>
         {[0, 1, 2].map(index => <div key={index} className="space-y-4">
