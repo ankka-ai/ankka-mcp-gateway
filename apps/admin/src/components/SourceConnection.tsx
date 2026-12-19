@@ -129,7 +129,7 @@ export function ConnectionStatus({ result, label, onReconnect, disabled }: { res
   </div>
 }
 
-export function ConnectionDetails({ result }: { result: ConnectionCheck | undefined }) {
+export function ConnectionDetails({ result, gatewayToken = false }: { result: ConnectionCheck | undefined; gatewayToken?: boolean }) {
   if (result?.reason === 'source_missing') return <p className="mt-3 text-xs leading-5 text-warning-strong">
     Cloudflare couldn’t find this MCP server. Your gateway still has the connector’s settings and Team assignments.
   </p>
@@ -137,6 +137,7 @@ export function ConnectionDetails({ result }: { result: ConnectionCheck | undefi
     : result?.state === 'authorization_required' ? result.reconnectUrl
       ? 'Choose Reconnect to sign in again. The reconnect dialog also has an Open in Cloudflare link for manual setup. Keep Require user auth off for this shared connection.'
       : 'The connector needs authorization. Reconnect it in Cloudflare → MCP Portals → MCP servers, then check again.'
+      : result?.state === 'service_auth_required' && gatewayToken ? 'Cloudflare Access did not admit Gateway Management’s service token. Choose Renew token below; your gateway replaces the secret and writes it again.'
       : result?.state === 'service_auth_required' ? 'Cloudflare Access did not admit this connector’s service token: it is missing, wrong or expired. Write a valid token into its server record as shown below, then check again. There is no sign-in to renew.'
       : result?.state === 'forbidden' ? 'The server denied access. Review the connected account’s permissions in Cloudflare and the provider.'
         : result?.state === 'unavailable' ? 'Cloudflare could not connect to this server. Check the provider and try again.'
@@ -150,7 +151,7 @@ export function ConnectionDetails({ result }: { result: ConnectionCheck | undefi
                         : 'The connection could not be verified. Check again to get its current status.'
   return <div className="mt-3 text-xs leading-5 text-kumo-subtle">
     <p>{message}</p>
-    {result?.state === 'service_auth_required' && result.credentialTarget ? <ServiceTokenInstructions target={result.credentialTarget} /> : null}
+    {result?.state === 'service_auth_required' && result.credentialTarget && !gatewayToken ? <ServiceTokenInstructions target={result.credentialTarget} /> : null}
     {result?.checkedAt ? <p>Checked <time dateTime={result.checkedAt}>{new Date(result.checkedAt).toLocaleString()}</time></p> : null}
   </div>
 }

@@ -130,8 +130,10 @@ export function SourceList({ sources, connectionRevision, onCheckConnection, ins
               ? source.onBehalfOfUser ? source.id === 'source-616e6b6b616d6370' ? 'Individual sign-in (previous setup)' : gatewayHostedSource(source.id) ? 'Individual sign-in' : 'Legacy user-bound OAuth' : 'Operator-connected OAuth'
               : source.authMode === 'access_service_token' ? 'Cloudflare Access service token' : 'Public'
             // A shared sign-in to an endpoint behind your own Access application can move to a service token.
-            const switchable = !missing && source.status === 'installed' && source.authMode === 'oauth' && !source.onBehalfOfUser &&
-              source.id !== 'source-616e6b6b616d6370' && !gatewayHostedSource(source.id)
+            // Gateway Management does the same with a token your gateway creates itself, and can renew it afterwards.
+            const managementSource = source.id === 'source-616e6b6b616d6370'
+            const switchable = !missing && source.status === 'installed' && !source.onBehalfOfUser && !gatewayHostedSource(source.id) &&
+              (source.authMode === 'oauth' || (managementSource && source.authMode === 'access_service_token'))
 
             return (
               <Fragment key={source.id}>
@@ -186,7 +188,7 @@ export function SourceList({ sources, connectionRevision, onCheckConnection, ins
                   <tr id={sourceDetailsId} className="border-b border-kumo-line/70 bg-kumo-tint/40">
                     <td colSpan={3} className="px-5 py-5 sm:pl-14">
                       <p className="text-xs text-kumo-subtle">{connection}</p>
-                      {source.status === 'installed' ? <ConnectionDetails result={connections[source.id]} /> : null}
+                      {source.status === 'installed' ? <ConnectionDetails result={connections[source.id]} gatewayToken={managementSource} /> : null}
                       {!missing && source.id === 'source-616e6b6b616d6370' && source.status === 'installed' && source.onBehalfOfUser && onShareManagement ? <div className="mt-3">
                         <p className="text-sm text-kumo-subtle">Use one operator connection for your team. Team assignments and selected tools stay the same.</p>
                         <Button variant="secondary" className="mt-2" disabled={isBusy || sourceToolsDisabled || sharing} loading={sharing} onClick={() => void shareManagement()}>Use shared connection</Button>

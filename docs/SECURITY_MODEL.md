@@ -36,6 +36,26 @@ offers the mode only for a URL covered by such an application, so the
 credential is limited to an Access service token for an Access-protected origin
 in that account. See [Access service-token sources](SERVICE_TOKEN_SOURCES.md).
 
+Gateway Management is the one exception to who creates the token. Its endpoint
+is your gateway, so no origin of yours can hold a token for it. When an
+administrator chooses **Keep connected**, your gateway creates one
+non-expiring Access service token in your own Cloudflare account, adds one
+Service Auth policy that admits exactly that token to its own management
+application, and writes the token into Gateway Management's Cloudflare server
+record. The secret exists only inside the request that creates or rotates it,
+in your own Worker: it is sent once, to Cloudflare, and is never written to
+Durable Object storage, logged, returned to a browser or sent to anything Ankka
+hosts. Saved state holds the token's ID, its client ID, the policy's ID and the
+administrator who turned the connection on.
+
+The Worker admits that token only on the management MCP endpoint, only for the
+management application's audience, and only by the exact client ID it
+recorded. A call that arrives with it acts as the administrator who turned the
+connection on or last renewed the token, as a shared sign-in acts as its
+operator, and only while that person may still manage the gateway. It cannot
+grant or revoke dashboard access. Removing Gateway Management or the gateway
+deletes the policy and the token first.
+
 The hosted installer's Cloudflare OAuth grants are separate from MCP source
 credentials. The first grant is read-only: it is bound to the authorizing actor,
 discovery purpose, and expiry, and is used to discover eligible accounts and

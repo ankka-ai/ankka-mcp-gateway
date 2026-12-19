@@ -704,6 +704,9 @@ const SOURCE_LABEL_EDIT_KEY = 'ankka-mcp-gateway/source-label-edit/v1';
 // One installed source moving from its shared sign-in to an Access service
 // token: from creating the new server record until the record it left is deleted.
 const SOURCE_AUTH_SWITCH_KEY = 'ankka-mcp-gateway/source-token-switch/v1';
+// Gateway Management's own Access service token: its public ids and who turned it on. Never the secret.
+const MANAGEMENT_SERVICE_KEY = 'ankka-mcp-gateway/management-service-connection/v1';
+const MANAGEMENT_SERVICE_SETTLE_MS = 60_000;
 // A source behind a self-hosted Access application in this gateway's account,
 // reached with an Access service token the customer writes into Cloudflare.
 // The gateway never asks for, receives, stores or logs the token.
@@ -3360,7 +3363,8 @@ function safeManagedSource(value) {
       !validSourceLabel(value.label) || !publicMcpUrl(value.url) ||
       (value.status !== 'installed' && value.status !== 'draft')) return null;
   const authMode = legacyPublic ? 'none' : value.authMode;
-  if (!SOURCE_AUTH_MODES.includes(authMode) || (authMode === ACCESS_SERVICE_MODE && (!current || nativeSourceId(value.id)))) return null;
+  if (!SOURCE_AUTH_MODES.includes(authMode) || (authMode === ACCESS_SERVICE_MODE &&
+      (!current || (nativeSourceId(value.id) && (value.id !== MANAGEMENT_SOURCE_ID || value.status !== 'installed'))))) return null;
   const onBehalfOfUser = current ? value.onBehalfOfUser : authMode === 'oauth';
   if (!isBoolean(onBehalfOfUser) || (authMode !== 'oauth' && onBehalfOfUser !== false)) return null;
   if (API_SOURCE_ID.test(value.id) && (authMode !== 'oauth' || onBehalfOfUser !== true || !API_SOURCE_PATH.test(new URL(value.url).pathname))) return null;
@@ -3375,7 +3379,7 @@ function safeManagedSource(value) {
     authMode !== 'none' && value.status === 'draft' ? 0 : 1,
   );
   if (!enabledTools || (value.id === MANAGEMENT_SOURCE_ID &&
-      (normalizedEmail(value.initialManager) !== value.initialManager || authMode !== 'oauth'))) return null;
+      (normalizedEmail(value.initialManager) !== value.initialManager || authMode === 'none'))) return null;
   const parsedSource = {
     id: value.id,
     label: value.label,
@@ -5605,7 +5609,8 @@ function safeSourceTokenSwitch(value) {
   if (value === undefined || value === null) return null;
   if (!exactKeys(value, ['schemaVersion', 'sourceId', 'actorEmail', 'startedAt', 'phase', 'committed', 'retire',
     'oauthResources', 'tokenServerId', 'reason']) || value.schemaVersion !== 1 ||
-      !isText(value.sourceId) || !SOURCE_ID.test(value.sourceId) || nativeSourceId(value.sourceId) ||
+      !isText(value.sourceId) || !SOURCE_ID.test(value.sourceId) ||
+      (nativeSourceId(value.sourceId) && value.sourceId !== MANAGEMENT_SOURCE_ID) ||
       normalizedActor(value.actorEmail) !== value.actorEmail || !Number.isSafeInteger(value.startedAt) ||
       !TOKEN_SWITCH_PHASES.includes(value.phase) || !isBoolean(value.committed) ||
       ![null, 'oauth', 'token'].includes(value.retire) || (value.phase === 'retiring') !== (value.retire !== null) ||
@@ -5629,11 +5634,15 @@ async function sourceTokenSwitchBlocks(storage, sourceId = null) {
 
 /** What the dashboard shows of a switch: phase, a fixed reason and where the token goes. No credential exists here. */
 function publicTokenSwitch(pending, control) {
-  return pending ? Object.freeze({
+  if (!pending) return null;
+  const view = {
     sourceId: pending.sourceId, phase: pending.phase, reason: pending.reason,
     credentialTarget: { accountId: control.accountId, serverId: pending.tokenServerId },
     canRollback: pending.phase !== 'retiring' || pending.retire === 'oauth',
-  }) : null;
+  };
+  // The gateway writes Gateway Management's token itself; there is no command to show.
+  if (pending.sourceId === MANAGEMENT_SOURCE_ID) view.managed = true;
+  return Object.freeze(view);
 }
 
 /** The receipt-derived resources of one installed source in one mode. Only the server record and its application move. */
@@ -5660,7 +5669,8 @@ async function tokenSwitchContext(storage, env, sourceId, actorEmail, pending) {
   const { sources, control, source } = loaded;
   const token = managementCredential(env);
   if (!token) return tokenSwitchRefusal('management_credential_required');
-  if (source.status !== 'installed' || nativeSourceId(source.id) || source.onBehalfOfUser !== false) {
+  if (source.status !== 'installed' || (nativeSourceId(source.id) && source.id !== MANAGEMENT_SOURCE_ID) ||
+      source.onBehalfOfUser !== false) {
     return tokenSwitchRefusal('source_switch_unavailable');
   }
   const environment = parseManagementEnvironment(env);
@@ -5680,8 +5690,11 @@ async function tokenSwitchContext(storage, env, sourceId, actorEmail, pending) {
     receiptResource(serviceToken, serviceToken.desiredResources[0], Object.freeze({ id: serviceToken.desiredResources[0].key })),
     Object.freeze({ ...ownership.resources[1], desiredHash: serviceToken.desiredResources[1].desiredHash }),
     ownership.resources[2],
+    // Gateway Management also owns its management application and policy; the switch leaves them as they are.
+    ...ownership.resources.slice(SOURCE_ACTION_RESOURCE_ORDER.length),
   ];
-  const oauthResources = pending ? pending.oauthResources : ownership.resources;
+  const oauthResources = pending
+    ? [...pending.oauthResources, ...ownership.resources.slice(SOURCE_ACTION_RESOURCE_ORDER.length)] : ownership.resources;
   // Saved state is exactly the sign-in source before the commit, or exactly the token source after it.
   const committed = pending?.committed === true;
   const expectedMode = committed ? ACCESS_SERVICE_MODE : 'oauth';
@@ -5702,7 +5715,8 @@ function tokenSwitchServerPath(control, serverId) {
 
 /** Exact tool overrides the gateway created the record with. A credential write must leave them unchanged. */
 function tokenServerOverridesMatch(server, state) {
-  const expected = state.desiredResources[0].desired.toolPolicy.allowedTools;
+  // A gateway-hosted source's record carries no overrides: the Portal mapping alone enables its tools.
+  const expected = nativeSourceId(state.source?.id) ? [] : state.desiredResources[0].desired.toolPolicy.allowedTools;
   if (expected.length === 0) return !Array.isArray(server.updated_tools) || server.updated_tools.length === 0;
   if (!Array.isArray(server.updated_tools)) return false;
   const observed = server.updated_tools.map((tool) => isRecord(tool) ? `${tool.name}\u0000${tool.enabled}` : null).sort(compareText);
@@ -5862,6 +5876,10 @@ async function retireTokenSwitch(storage, env, context, pending) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const server = await readTokenSwitchServer(context, state, serverId);
     if (server.status === 'absent') {
+      if (pending.retire === 'token' && pending.sourceId === MANAGEMENT_SOURCE_ID &&
+          !await removeManagementService(storage, context.control, context.token)) {
+        return stopTokenSwitch(storage, pending, 'source_switch_recovery_required');
+      }
       await storage.delete(SOURCE_AUTH_SWITCH_KEY);
       return fixedJson(200, context.sources);
     }
@@ -5872,8 +5890,145 @@ async function retireTokenSwitch(storage, env, context, pending) {
   return stopTokenSwitch(storage, pending, 'source_switch_recovery_required');
 }
 
+// Gateway Management's own Access service token.
+//
+// Gateway Management is served by this gateway, so no customer origin holds a
+// token for it. The gateway creates one non-expiring service token in the
+// team's own account, admits exactly that token with one Service Auth policy
+// on its own management application, and writes it into the Cloudflare server
+// record. The secret exists only inside the request that creates or rotates
+// it: it is sent once, to Cloudflare, and is never stored, logged or returned.
+// Saved state holds the token's public ids and the administrator who turned the
+// connection on; calls that arrive with the token act as that administrator.
+function managementServiceName(installationId) {
+  return isText(installationId) && TEAM_INSTALLATION_ID.test(installationId) ? `ankka-${installationId}-management` : null;
+}
+
+function managementServiceTokensPath(control) {
+  return `/accounts/${encodeURIComponent(control.accountId)}/access/service_tokens`;
+}
+
+function safeManagementService(value) {
+  if (value === undefined || value === null) return null;
+  if (!exactKeys(value, ['schemaVersion', 'actorEmail', 'tokenId', 'clientId', 'policyId', 'writtenAt']) || value.schemaVersion !== 1 ||
+      normalizedActor(value.actorEmail) !== value.actorEmail || (value.tokenId === null) !== (value.clientId === null) ||
+      (value.tokenId !== null && (!isText(value.tokenId) || !AGENT_TOKEN_ID.test(value.tokenId) ||
+        !isText(value.clientId) || !SERVICE_CLIENT_ID.test(value.clientId))) ||
+      (value.policyId !== null && (!safeProviderId(value.policyId) || value.tokenId === null)) ||
+      (value.writtenAt !== null && (!Number.isSafeInteger(value.writtenAt) || value.policyId === null))) return false;
+  return Object.freeze({ ...value });
+}
+
+/**
+ * Makes the token record's credential work: finds or creates the token and its
+ * policy, then rotates the secret and writes it. Finding by the fixed name
+ * settles a creation whose answer was lost. Returns `ready` when the record
+ * already works, `settling` shortly after a write, `written`, or a refusal.
+ */
+async function writeManagementServiceCredential(storage, context, serverId, actorEmail, force = false) {
+  const { control, token, ownership } = context;
+  const refused = (error) => Object.freeze({ status: 'refused', error });
+  const name = managementServiceName(control.installationId);
+  const applicationId = ownership.resources[SOURCE_ACTION_RESOURCE_ORDER.length]?.provider?.id;
+  const stored = safeManagementService(await storage.get(MANAGEMENT_SERVICE_KEY));
+  if (stored === false || !name || !safeProviderId(applicationId) || !normalizedActor(actorEmail)) return refused('source_switch_recovery_required');
+  const signal = AbortSignal.timeout(30_000);
+  const failure = (response) => refused(response.status === 'auth' ? 'management_service_permission_missing'
+    : response.status === 'unknown' ? 'source_switch_provider_unavailable' : 'source_switch_recovery_required');
+  const serverPath = tokenSwitchServerPath(control, serverId);
+  const server = await providerCall(serverPath, token, { signal });
+  if (server.status !== 'ok') return failure(server);
+  let record = stored ?? { schemaVersion: 1, actorEmail: normalizedActor(actorEmail), tokenId: null, clientId: null, policyId: null, writtenAt: null };
+  // Renewing makes the renewing administrator the one the token acts as.
+  if (force) record = { ...record, actorEmail: normalizedActor(actorEmail) };
+  if (!force && record.writtenAt !== null) {
+    if (!serviceTokenMissing(server.result)) return Object.freeze({ status: 'ready' });
+    if (Date.now() - record.writtenAt < MANAGEMENT_SERVICE_SETTLE_MS) return Object.freeze({ status: 'settling' });
+  }
+  const save = async (next) => {
+    record = safeManagementService(next);
+    if (!record) return false;
+    await storage.put(MANAGEMENT_SERVICE_KEY, record);
+    return true;
+  };
+  let secret = null;
+  if (record.tokenId === null) {
+    const listed = await providerList(managementServiceTokensPath(control), token, {}, signal);
+    if (listed.status !== 'ok' || !Array.isArray(listed.result)) return failure(listed);
+    const named = listed.result.filter((entry) => isRecord(entry) && entry.name === name);
+    if (named.length > 1) return refused('source_switch_drift');
+    let created = named[0] ?? null;
+    if (!created) {
+      const response = await providerCall(managementServiceTokensPath(control), token, {
+        method: 'POST', body: canonicalJson({ name, duration: 'forever' }), signal,
+      });
+      if (response.status !== 'ok' || !isRecord(response.result) || response.result.name !== name) return failure(response);
+      created = response.result;
+      secret = created.client_secret;
+    }
+    if (!await save({ ...record, tokenId: created.id, clientId: created.client_id })) return refused('source_switch_recovery_required');
+  }
+  const policiesPath = `/accounts/${encodeURIComponent(control.accountId)}/access/apps/${encodeURIComponent(applicationId)}/policies`;
+  let expected;
+  try { expected = agentPolicy([record.tokenId], name); } catch { return refused('source_switch_recovery_required'); }
+  const policies = await providerList(policiesPath, token, {}, signal);
+  if (policies.status !== 'ok' || !Array.isArray(policies.result)) return failure(policies);
+  const admitted = policies.result.filter((policy) => isRecord(policy) && policy.name === name);
+  if (admitted.length > 1 || (admitted[0] && !agentPolicyMatches(admitted[0], expected, admitted[0].id)) ||
+      (record.policyId !== null && admitted[0] && admitted[0].id !== record.policyId)) return refused('source_switch_drift');
+  let policyId = admitted[0]?.id ?? null;
+  if (policyId === null) {
+    const response = await providerCall(policiesPath, token, { method: 'POST', body: canonicalJson(expected), signal });
+    if (response.status !== 'ok' || !safeProviderId(response.result?.id) ||
+        !agentPolicyMatches(response.result, expected, response.result.id)) return failure(response);
+    policyId = response.result.id;
+  }
+  if (record.policyId !== policyId && !await save({ ...record, policyId, writtenAt: null })) return refused('source_switch_recovery_required');
+  if (secret === null) {
+    // No earlier request kept the secret, so a new one replaces it; the client ID stays.
+    const rotated = await providerCall(`${managementServiceTokensPath(control)}/${encodeURIComponent(record.tokenId)}/rotate`, token, { method: 'POST', signal });
+    if (rotated.status !== 'ok' || !isRecord(rotated.result) || rotated.result.client_id !== record.clientId) return failure(rotated);
+    secret = rotated.result.client_secret;
+  }
+  if (!isText(secret) || secret.length < 16 || secret.length > 512 || hasControlCharacter(secret)) return refused('source_switch_recovery_required');
+  const sent = await providerCall(serverPath, token, { method: 'PUT', signal, body: canonicalJson({
+    auth_credentials: JSON.stringify({ headers: { 'cf-access-client-id': record.clientId, 'cf-access-client-secret': secret } }),
+  }) });
+  if (sent.status !== 'ok') return failure(sent);
+  if (!await save({ ...record, writtenAt: Date.now() })) return refused('source_switch_recovery_required');
+  return Object.freeze({ status: 'written' });
+}
+
+/** Deletes Gateway Management's Service Auth policy and service token, then forgets them. False when either may remain. */
+async function removeManagementService(storage, control, token) {
+  const stored = safeManagementService(await storage.get(MANAGEMENT_SERVICE_KEY));
+  if (stored === null) return true;
+  const applicationId = control.sourceOwnership.find((entry) => entry.sourceId === MANAGEMENT_SOURCE_ID)
+    ?.resources[SOURCE_ACTION_RESOURCE_ORDER.length]?.provider?.id;
+  if (stored === false || !token || !safeProviderId(applicationId)) return false;
+  const signal = AbortSignal.timeout(30_000);
+  const gone = (response) => response.status === 'ok' || response.status === 'absent';
+  if (stored.policyId !== null) {
+    const path = `/accounts/${encodeURIComponent(control.accountId)}/access/apps/${encodeURIComponent(applicationId)}/policies/${encodeURIComponent(stored.policyId)}`;
+    if (!gone(await providerCall(path, token, { method: 'DELETE', signal }))) return false;
+  }
+  if (stored.tokenId !== null &&
+      !gone(await providerCall(`${managementServiceTokensPath(control)}/${encodeURIComponent(stored.tokenId)}`, token, { method: 'DELETE', signal }))) return false;
+  await storage.delete(MANAGEMENT_SERVICE_KEY);
+  return true;
+}
+
 /** The credential pause: continue only once the customer's token works and every allowed tool is synced. */
 async function awaitTokenSwitchCredential(storage, env, context, pending) {
+  if (context.source.id === MANAGEMENT_SOURCE_ID) {
+    const written = await writeManagementServiceCredential(storage, context, pending.tokenServerId, pending.actorEmail);
+    if (written.status === 'refused') return stopTokenSwitch(storage, pending, written.error, written.error === 'source_switch_provider_unavailable' ? 502 : 409);
+    if (written.status === 'written') {
+      // Cloudflare connects with the new token on its next sync; the next request reads the result.
+      await persistTokenSwitch(storage, { ...pending, reason: 'source_credential_settling' });
+      return fixedJson(200, context.sources);
+    }
+  }
   const server = await readTokenSwitchServer(context, context.serviceToken, pending.tokenServerId, true);
   if (server.status === 'conflict') return stopTokenSwitch(storage, pending, 'source_switch_drift');
   if (server.status !== 'ok') return stopTokenSwitch(storage, pending, 'source_switch_recovery_required');
@@ -5918,12 +6073,13 @@ async function advanceTokenSwitch(storage, env, context, pending) {
  */
 async function updateSourceTokenSwitch(storage, env, sourceId, input, actorEmail) {
   if (!exactKeys(input, ['schemaVersion', 'revision', 'operation']) || input.schemaVersion !== 1 ||
-      !Number.isSafeInteger(input.revision) || input.revision < 1 || !['start', 'continue', 'rollback'].includes(input.operation)) {
+      !Number.isSafeInteger(input.revision) || input.revision < 1 || !['start', 'continue', 'rollback', 'renew'].includes(input.operation)) {
     return tokenSwitchRefusal('source_switch_invalid', 400);
   }
   const pending = safeSourceTokenSwitch(await storage.get(SOURCE_AUTH_SWITCH_KEY));
   if (pending === false) return tokenSwitchRefusal('source_switch_recovery_required');
   if (pending && pending.sourceId !== sourceId) return sourceActionConflict('lifecycle_pending');
+  if (input.operation === 'renew') return renewManagementService(storage, env, sourceId, input.revision, actorEmail, pending);
   if ((input.operation === 'start') === Boolean(pending)) {
     return tokenSwitchRefusal(pending ? 'source_switch_pending' : 'source_switch_not_found');
   }
@@ -5935,10 +6091,19 @@ async function updateSourceTokenSwitch(storage, env, sourceId, input, actorEmail
     return fixedJson(409, { schemaVersion: 1, error: 'source_conflict', revision: context.sources.revision });
   }
   if (input.operation === 'start') {
-    try {
-      await verifyServiceTokenSource(context.serviceToken.source, env);
-    } catch (error) {
-      return sourceErrorResponse(error);
+    if (sourceId === MANAGEMENT_SOURCE_ID) {
+      const listed = await providerList(managementServiceTokensPath(context.control), context.token, {},
+        AbortSignal.timeout(SOURCE_TOOLS_READ_TIMEOUT_MS));
+      if (listed.status !== 'ok') {
+        return tokenSwitchRefusal(listed.status === 'auth' ? 'management_service_permission_missing' : 'source_switch_provider_unavailable',
+          listed.status === 'auth' ? 409 : 502);
+      }
+    } else {
+      try {
+        await verifyServiceTokenSource(context.serviceToken.source, env);
+      } catch (error) {
+        return sourceErrorResponse(error);
+      }
     }
     const baseline = await readTokenSwitchServer(context, context.serviceToken, context.serviceToken.desiredResources[0].key);
     if (baseline.status !== 'absent') {
@@ -5948,7 +6113,7 @@ async function updateSourceTokenSwitch(storage, env, sourceId, input, actorEmail
     if (!await armSourceCompatibility(storage, env)) return tokenSwitchRefusal('source_switch_unavailable');
     const armed = await persistTokenSwitch(storage, {
       schemaVersion: 1, sourceId, actorEmail: normalizedActor(actorEmail), startedAt: Date.now(), phase: 'create_armed',
-      committed: false, retire: null, oauthResources: context.ownership.resources,
+      committed: false, retire: null, oauthResources: context.ownership.resources.slice(0, SOURCE_ACTION_RESOURCE_ORDER.length),
       tokenServerId: context.serviceToken.desiredResources[0].key, reason: null,
     });
     return armed ? advanceTokenSwitch(storage, env, context, armed) : tokenSwitchRefusal('source_switch_unavailable');
@@ -5968,6 +6133,31 @@ async function updateSourceTokenSwitch(storage, env, sourceId, input, actorEmail
     return persisted ? advanceTokenSwitch(storage, env, context, persisted) : tokenSwitchRefusal('source_switch_recovery_required');
   }
   return advanceTokenSwitch(storage, env, context, pending);
+}
+
+/**
+ * Replaces the secret of Gateway Management's installed service token and writes the new one. It repairs
+ * a record Cloudflare no longer accepts, and puts back a token or policy that was deleted.
+ */
+async function renewManagementService(storage, env, sourceId, revision, actorEmail, pending) {
+  if (sourceId !== MANAGEMENT_SOURCE_ID || pending) return tokenSwitchRefusal(pending ? 'source_switch_pending' : 'source_switch_unavailable');
+  if (await recordedLifecycleBlocks(storage, Date.now(), null) || await teamActionBlocksLifecycle(storage)) return sourceActionConflict('lifecycle_pending');
+  const loaded = await loadInstalledSource(storage, env, sourceId, actorEmail);
+  if (loaded instanceof Response) return loaded;
+  const { sources, control, source } = loaded;
+  const token = managementCredential(env);
+  if (!token) return tokenSwitchRefusal('management_credential_required');
+  const ownership = control.sourceOwnership.find((entry) => entry.sourceId === source.id);
+  const serverId = ownership?.resources[0]?.provider?.id;
+  if (source.status !== 'installed' || source.authMode !== ACCESS_SERVICE_MODE || !safeProviderId(serverId)) {
+    return tokenSwitchRefusal('source_switch_unavailable');
+  }
+  if (revision !== sources.revision) return fixedJson(409, { schemaVersion: 1, error: 'source_conflict', revision: sources.revision });
+  const written = await writeManagementServiceCredential(storage, { control, token, ownership }, serverId, actorEmail, true);
+  if (written.status === 'refused') return tokenSwitchRefusal(written.error, written.error === 'source_switch_provider_unavailable' ? 502 : 409);
+  // Read back even after an uncertain answer; Cloudflare may have accepted the sync.
+  await providerCall(`${tokenSwitchServerPath(control, serverId)}/sync`, token, { method: 'POST' });
+  return fixedJson(200, sources);
 }
 
 async function handleSourceTokenSwitch(request, env) {
@@ -8146,6 +8336,10 @@ async function removeManagedSource(storage, env, input) {
   const authority = await teardownAuthorityState(root, control, sources, environment, true, paused ? [paused] : []);
   const ownership = paused ?? control.sourceOwnership.find((entry) => entry.sourceId === source.id);
   if (!authority || !ownership) return sourceRemovalRefusal('source_removal_ownership_conflict');
+  // Gateway Management's own token and Service Auth policy leave before its Access application does.
+  if (source.id === MANAGEMENT_SOURCE_ID && !await removeManagementService(storage, control, token)) {
+    return sourceRemovalRefusal('source_removal_unavailable');
+  }
   // Detach first, then delete the server while its Access protection remains.
   const resources = [ownership.resources[0], ...ownership.resources.slice(1).reverse()];
   const scoped = { ...authority, resources };
@@ -8296,7 +8490,8 @@ export class AdminState {
     const key = `${sourceId}:${allowDraft ? 'draft' : 'installed'}`;
     const storage = this.state.storage;
     const stamp = await sha256({ control: await storage.get(CONTROL_KEY) ?? null, sources: await storage.get(SOURCES_KEY) ?? null,
-      actions: await storage.get(ACTIONS_KEY) ?? null, team: await storage.get(TEAM_KEY) ?? null });
+      actions: await storage.get(ACTIONS_KEY) ?? null, team: await storage.get(TEAM_KEY) ?? null,
+      service: await storage.get(MANAGEMENT_SERVICE_KEY) ?? null });
     const cached = this.accessContexts.get(key);
     if (reuse && cached?.stamp === stamp && cached.expiresAt > Date.now()) return { context: cached.context, unavailable: false };
     const report = { unavailable: false };
@@ -8576,6 +8771,13 @@ export class AdminState {
         // leave first, from Team, so a service token never outlives its record.
         if ((teamState?.agentPolicies?.length ?? 0) > 0 || await this.state.storage.get(AGENT_ENTRANCE_KEY) !== undefined) {
           return fixedJson(409, { schemaVersion: 1, error: 'teardown_agents_present' });
+        }
+        // Removal accepts only the policies its receipts name: Gateway Management's own token and policy leave first.
+        if (await this.state.storage.get(MANAGEMENT_SERVICE_KEY) !== undefined) {
+          const serviceControl = safeManagementControl(await this.state.storage.get(CONTROL_KEY));
+          if (!serviceControl || !await removeManagementService(this.state.storage, serviceControl, managementCredential(this.env))) {
+            return fixedJson(409, { schemaVersion: 1, error: 'teardown_management_service_present' });
+          }
         }
         // Removal does not know the connect page's Access application; turning the page off deletes it.
         if (await this.state.storage.get(CONNECT_PAGE_KEY) !== undefined) {
@@ -11721,7 +11923,9 @@ async function verifyGatewaySource(source, env) {
     // list its tools; Cloudflare's sync does, once the token is written.
     return source.authMode === ACCESS_SERVICE_MODE ? verifyServiceTokenSource(source, env) : verifyManagedSource(source);
   }
-  if (source.authMode !== 'oauth' || source.enabledTools.length === 0 ||
+  // Gateway Management reaches its own service token only through the switch, never as a draft.
+  if ((source.authMode !== 'oauth' && !(source.authMode === ACCESS_SERVICE_MODE && source.status === 'installed')) ||
+      source.enabledTools.length === 0 ||
       source.enabledTools.some((name) => !MANAGEMENT_MCP_TOOLS.some((tool) => tool.name === name))) {
     throw new SourceDiscoveryError(400, 'source_invalid');
   }
@@ -11738,7 +11942,7 @@ async function managementSourceContext(storage, env, allowDraft = false, sourceI
   const source = sources?.sources.find((item) => item.id === sourceId);
   if (!environment || !token || !control || control.accountId !== environment.accountId ||
       control.zoneId !== environment.zoneId || !source || !nativeSourceId(source.id) || source.url !== nativeSourceUrl(source, env) ||
-      source.authMode !== 'oauth' ||
+      (source.authMode !== 'oauth' && !(source.id === MANAGEMENT_SOURCE_ID && source.authMode === ACCESS_SERVICE_MODE)) ||
       (source.status !== 'installed' && !allowDraft)) return null;
   const ownership = control.sourceOwnership.find((entry) => entry.sourceId === source.id);
   let action;
@@ -11793,7 +11997,12 @@ async function managementSourceContext(storage, env, allowDraft = false, sourceI
     if (groups.some((emails) => emails === null)) return null;
     members = groups.flat();
   }
+  // The gateway's own service token is admitted once its policy exists, so Cloudflare can connect before the Portal moves.
+  const service = source.id === MANAGEMENT_SOURCE_ID && !source.onBehalfOfUser
+    ? safeManagementService(await storage.get(MANAGEMENT_SERVICE_KEY)) : null;
+  if (service === false) return null;
   return { endpoint: source.url, aud: native.aud,
+    service: service && service.policyId !== null ? { clientId: service.clientId, actorEmail: service.actorEmail } : null,
     sharedEmails: source.id === MANAGEMENT_SOURCE_ID && !source.onBehalfOfUser
       ? [...new Set([source.initialManager, ...(accessConfiguration(env)?.emails ?? []), ...dashboardAdmins])].sort(compareText) : null,
     emails: [...new Set([...portal.emails, ...members])].sort(compareText),
@@ -11830,9 +12039,16 @@ async function managementSourceAccess(request, env, allowDraft = false, nowMs = 
     // still authenticate their actual visitor against the source's Team assignment.
     const sharedConnection = sourceId === MANAGEMENT_SOURCE_ID && new URL(request.url).pathname === MANAGEMENT_MCP_PATH && Array.isArray(context.sharedEmails);
     const emails = sharedConnection ? context.sharedEmails : context.emails;
+    // The gateway's own service token is admitted only on the shared MCP endpoint, and only while the
+    // administrator who turned it on may still manage the gateway.
+    const service = sharedConnection && isRecord(context.service) && isText(context.service.clientId) &&
+      SERVICE_CLIENT_ID.test(context.service.clientId) && emails.includes(context.service.actorEmail) ? context.service : null;
     let actor = await verifyAccessAssertion(request, { ...configuration, aud: context.aud,
-      emails: allowAdministratorConsent ? [...new Set([...emails, ...configuration.emails])] : emails, serviceClientId: null }, nowMs);
+      emails: allowAdministratorConsent ? [...new Set([...emails, ...configuration.emails])] : emails,
+      serviceClientId: service?.clientId ?? null }, nowMs);
     if (!actor && allowAdministratorConsent) actor = await verifyDashboardActor(request, env, { ...configuration, aud: context.aud }, nowMs);
+    // A call with that token acts as the administrator who turned the connection on, as a shared sign-in acts as its operator.
+    if (actor?.kind === 'service' && service) actor = Object.freeze({ kind: 'human', email: service.actorEmail });
     return actor?.kind === 'human' ? { actor, actorEmail: actor.email,
       enabledTools: context.enabledTools, allTools: context.allTools === true, installed: context.installed, sharedConnection } : null;
   } catch { return null; }
