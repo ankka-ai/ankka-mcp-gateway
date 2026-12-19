@@ -7507,6 +7507,84 @@ test('source connection checks distinguish management failure from upstream auth
   }
 }));
 
+test('a sync Cloudflare refuses reports the failure it recorded on the server, never an older Ready flag', () => fixture(async (gateway) => {
+  const installed = await installAdditionalSource(gateway);
+  const server = gateway.provider.state.servers.get(installed.serverId);
+  const syncPath = `${SERVERS_PATH}/${installed.serverId}/sync`;
+  gateway.provider.hook(({ record }) => {
+    if (record.pathname === syncPath) return envelope(null, 400);
+  });
+  const check = async () => {
+    const baseline = gateway.provider.requests.length;
+    const body = await (await gateway.api(connectionPath(installed.source.id), { method: 'POST' })).json();
+    assert.deepEqual(gateway.provider.requests.slice(baseline).filter(r => r.method !== 'GET').map(r => [r.method, r.pathname]),
+      [['POST', syncPath]]);
+    assert.equal(JSON.stringify(body).includes('synthetic-private'), false);
+    return body;
+  };
+  // An expired shared sign-in as Cloudflare records it: the sync call fails
+  // while authentication_status still reports no problem.
+  const ready = { status: server.status, error: server.error, error_details: server.error_details };
+  for (const [recorded, expected] of [
+    [{ status: 'error', error: 'synthetic-private-provider-error',
+      error_details: { status_code: 401, retryable: true, is_upstream: true, cause: 'synthetic-private-detail' } }, 'authorization_required'],
+    [{ status: 'error', error_details: { status_code: 403 } }, 'forbidden'],
+    [{ status: 'error', error_details: { status_code: 503 } }, 'unavailable'],
+  ]) {
+    Object.assign(server, { error: undefined, error_details: undefined }, recorded);
+    const body = await check();
+    assert.equal(body.state, expected, JSON.stringify(body));
+    assert.equal(body.reason, null);
+    assert.ok(Number.isFinite(Date.parse(body.checkedAt)));
+  }
+  for (const recorded of [ready, { status: 'ready', error_details: { status_code: 401 } }, { status: 'waiting' }]) {
+    Object.assign(server, { error: undefined, error_details: undefined }, recorded);
+    const body = await check();
+    assert.equal(body.state, 'unknown', JSON.stringify(recorded));
+    assert.equal(body.reason, 'check_failed');
+    assert.equal(body.checkedAt, null);
+  }
+  // A record that no longer matches this gateway's configuration proves nothing either.
+  Object.assign(server, { status: 'error', error_details: { status_code: 401 } });
+  let reads = 0;
+  gateway.provider.hook(({ record }) => {
+    if (record.pathname === syncPath) return envelope(null, 400);
+    if (record.method === 'GET' && record.pathname === `${SERVERS_PATH}/${installed.serverId}` && (reads += 1) === 2) {
+      return envelope({ ...server, hostname: 'https://foreign.example.com/mcp' });
+    }
+  });
+  assert.equal((await check()).reason, 'check_failed');
+  assert.equal(reads, 2);
+}));
+
+test('Gateway Management runs the same connection check as the dashboard', () => fixture(async (gateway) => {
+  await installManagementSource(gateway);
+  const installed = await installAdditionalSource(gateway);
+  const server = gateway.provider.state.servers.get(installed.serverId);
+  const listed = (await managementRpc(gateway, 'tools/list', {})).body.result.tools.find((tool) => tool.name === 'check_mcp_source_connection');
+  assert.deepEqual(listed.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+  const call = async (sourceId = installed.source.id) => (await managementRpc(gateway, 'tools/call',
+    { name: 'check_mcp_source_connection', arguments: { sourceId } })).body.result;
+  const before = canonicalJson([gateway.managementStorage.snapshot(SOURCES_KEY), gateway.managementStorage.snapshot(TEAM_KEY), gateway.provider.state.portal]);
+  gateway.provider.hook(({ record }) => {
+    if (record.pathname === `${SERVERS_PATH}/${installed.serverId}/sync`) return envelope({ status: 'ready' });
+  });
+  const connected = (await call()).structuredContent.result;
+  assert.equal(connected.state, 'connected', JSON.stringify(connected));
+  assert.equal(connected.sourceId, installed.source.id);
+  assert.deepEqual(connected, await (await gateway.api(connectionPath(installed.source.id), { method: 'POST' })).json()
+    .then((dashboard) => ({ ...dashboard, checkedAt: connected.checkedAt })));
+  gateway.provider.hook(({ record }) => {
+    if (record.pathname === `${SERVERS_PATH}/${installed.serverId}/sync`) return envelope(null, 400);
+  });
+  Object.assign(server, { status: 'error', error: 'synthetic-private-provider-error', error_details: { status_code: 401 } });
+  const expired = await call();
+  assert.equal(expired.structuredContent.result.state, 'authorization_required');
+  assert.equal(JSON.stringify(expired).includes('synthetic-private'), false);
+  assert.equal(canonicalJson([gateway.managementStorage.snapshot(SOURCES_KEY), gateway.managementStorage.snapshot(TEAM_KEY), gateway.provider.state.portal]), before);
+  assert.equal((await call('source-0000000000000000')).structuredContent.ok, false);
+}));
+
 test('a Portal read that says where each tool is switched on is not drift unless it contradicts the approval', () => fixture(async (gateway) => {
   const installed = await installAdditionalSource(gateway);
   const mapping = portalMapping(gateway, installed.serverId);

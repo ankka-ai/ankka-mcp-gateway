@@ -28,6 +28,12 @@ handlers as Edit tools and Save name. They appear in an agent’s tool list only
 installed Gateway Management allowlist includes them. The dashboard can edit
 tools or rename a connector without that allowlist entry. The source calls the same handlers, ownership
 checks, revision checks, action journals, and recovery rules as the dashboard.
+`check_mcp_source_connection` runs the connection check behind the dashboard's
+badge for one installed source and returns the same fixed state, such as
+`connected` or `authorization_required`. Installation status from
+`list_mcp_sources` and the recorded sign-in from `diagnose_mcp_source` do not
+say whether a connection works now; this check does. A person still renews an
+expired sign-in in the dashboard.
 `list_gateway_feedback` and `resolve_gateway_feedback` read and triage the reports
 that sessions file through the built-in [feedback source](GATEWAY_FEEDBACK.md).
 `get_gateway_guide` and `set_gateway_guide` read and replace the source map the
@@ -199,7 +205,9 @@ For agent authentication, CLI commands and edge failures, start with
 [Diagnostic access for agents](#diagnostic-access-for-agents) below.
 
 1. Read `list_mcp_sources` and `list_mcp_source_actions` to identify the saved
-   source, its revision, and the unfinished action.
+   source, its revision, and the unfinished action. For an installed source
+   that stopped working, call `check_mcp_source_connection` first:
+   `authorization_required` means its shared sign-in must be renewed.
 2. Call `diagnose_mcp_source` with that source ID. Diagnostics retain a fixed
    stage, status, HTTP status when available, and observation time. Discovery,
    dynamic client registration, token exchange and provider permission check
@@ -219,6 +227,10 @@ be retried after the previous authorization expires. Recovery first requires a
 successful account-wide application listing and exact ownership checks. An
 unavailable listing, conflicting application, or changed resource leaves the
 journal intact and does not trigger another creation.
+
+For a Meta Ads source, `diagnose_mcp_source` and `list_mcp_sources` also
+return `metaAppId`, the public App ID of its last completed sign-in, which the
+next sign-in needs again.
 
 Diagnostics never include authorization codes, access or refresh tokens, client
 secrets, raw provider bodies, or arbitrary error messages. Missing older evidence

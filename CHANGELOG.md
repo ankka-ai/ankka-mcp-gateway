@@ -4,6 +4,30 @@ Notable public product and repository changes are recorded here.
 
 ## Unreleased
 
+- Fix Meta Ads sign-in, which stopped with "could not start Meta
+  authorization". Meta moved its sign-in endpoints from Graph API `v26.0` to
+  `v27.0`, and your gateway accepted only `v26.0`. It now accepts any Graph API
+  version at the same Meta hosts and paths, so Meta's next version move does
+  not stop sign-in. Any other endpoint change is still refused.
+
+- Show **Reconnect required** when a connector's shared sign-in has expired.
+  Once Cloudflare can no longer refresh the sign-in, it refuses the sync
+  request itself and still lists the connection as connected, so the connector
+  showed **Not verified** with no reason. The check now reads the failure
+  Cloudflare recorded on that server. Seen on a Meta Ads connector, whose
+  sign-in stopped refreshing after 60 days.
+
+- Check a connector's connection from Gateway Management.
+  `check_mcp_source_connection` runs the same check as the dashboard's badge
+  and returns the same fixed state. Before, an agent could read only that a
+  connector was installed and how its last sign-in went.
+
+- Keep the Meta App ID for the next sign-in. Your gateway saves this public ID
+  with the connector after a completed sign-in, offers it in the reconnect
+  dialog, and returns it as `metaAppId` from `list_mcp_sources` and
+  `diagnose_mcp_source`. A connector that signed in on an earlier release has
+  none saved until its next sign-in.
+
 - Add an Analytics page. It shows tool calls through your gateway over the
   last 7, 30 or 90 days: the total, failed calls, calls per day and calls per
   connector. Your gateway reads Cloudflare's own counts with the management

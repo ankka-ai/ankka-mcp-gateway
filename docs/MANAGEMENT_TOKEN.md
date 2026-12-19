@@ -258,9 +258,12 @@ writes and other unfinished gateway changes still block checks, which show
 The connection badge reflects that fresh result, not installation state or
 Cloudflare's previously saved `ready` flag. Upstream 401 and 403 responses
 become **Reconnect required** and **Access denied**; connection errors become
-**Connection failed**. A missing management credential, a failed management
-request, configuration drift, or an unfinished sync returns **Not verified**,
-never a successful connection. Only fixed states, a check timestamp, and the
+**Connection failed**. Cloudflare can refuse the sync request itself once a
+shared sign-in no longer refreshes. The check then reads the failure Cloudflare
+recorded on that server and reports it the same way; a recorded `ready` after a
+refused sync is never taken as connected. A missing management credential, a
+failed management request with no recorded failure, configuration drift, or an
+unfinished sync returns **Not verified**, never a successful connection. Only fixed states, a check timestamp, and the
 verified Cloudflare server link reach the browser; provider error text and
 credentials are neither returned nor persisted. Results are held in the current
 page, with no background polling.
