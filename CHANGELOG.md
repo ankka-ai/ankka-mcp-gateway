@@ -4,6 +4,24 @@ Notable public product and repository changes are recorded here.
 
 ## Unreleased
 
+- Show **Reconnect required** when a connector's shared sign-in has expired.
+  Once Cloudflare can no longer refresh the sign-in, it refuses the sync
+  request itself and still lists the connection as connected, so the connector
+  showed **Not verified** with no reason. The check now reads the failure
+  Cloudflare recorded on that server. Seen on a Meta Ads connector, whose
+  sign-in stopped refreshing after 60 days.
+
+- Check a connector's connection from Gateway Management.
+  `check_mcp_source_connection` runs the same check as the dashboard's badge
+  and returns the same fixed state. Before, an agent could read only that a
+  connector was installed and how its last sign-in went.
+
+- Keep the Meta App ID for the next sign-in. Your gateway saves this public ID
+  with the connector after a completed sign-in, offers it in the reconnect
+  dialog, and returns it as `metaAppId` from `list_mcp_sources` and
+  `diagnose_mcp_source`. A connector that signed in on an earlier release has
+  none saved until its next sign-in.
+
 - Recover a connector deleted in Cloudflare. Connectors marks the missing
   server, other connections stay checkable, and Team shows saved assignments
   for review. When Cloudflare has already removed the mapping and all owned

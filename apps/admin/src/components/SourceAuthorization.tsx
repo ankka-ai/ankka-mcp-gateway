@@ -34,14 +34,15 @@ function GorgiasPermissions({ permissions, disabled, onChange }: {
   </section>
 }
 
-export function SourceAuthorization({ actionId, sourceId, sourceUrl, revision, disabled }: {
+export function SourceAuthorization({ actionId, sourceId, sourceUrl, revision, disabled, savedMetaAppId }: {
   actionId: string | null; sourceId: string; sourceUrl: string; revision: number; disabled: boolean
+  savedMetaAppId?: string | undefined
 }) {
   const { api } = useGateway()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [callbackBlocked, setCallbackBlocked] = useState(false)
-  const [metaAppId, setMetaAppId] = useState('')
+  const [metaAppId, setMetaAppId] = useState(savedMetaAppId ?? '')
   const [permissions, setPermissions] = useState<SourcePermissions | null>(null)
   const gorgias = sourceUrl === 'https://mcp.gorgias.com/mcp'
   const meta = sourceUrl === 'https://mcp.facebook.com/ads'
@@ -89,7 +90,7 @@ export function SourceAuthorization({ actionId, sourceId, sourceUrl, revision, d
       <p className="text-sm leading-6 text-kumo-subtle">Meta requires your own developer app. Add the <strong>Create &amp; manage ads with ads MCP server</strong> use case, then register this callback in Facebook Login for Business:</p>
       <code className="block break-all text-xs">{window.location.origin}/__ankka/source-oauth/callback</code>
       <Input label="Meta App ID" value={metaAppId} maxLength={32} inputMode="numeric" autoComplete="off" disabled={disabled || pending} onChange={(event) => setMetaAppId(event.target.value)} />
-      <p className="text-xs leading-5 text-kumo-subtle">Use the public App ID, not an app secret or access token. Your gateway requests reporting permissions only.</p>
+      <p className="text-xs leading-5 text-kumo-subtle">{savedMetaAppId && metaAppId.trim() === savedMetaAppId ? 'This is the App ID from this connector’s last sign-in. ' : ''}Use the public App ID, not an app secret or access token. Your gateway requests reporting permissions only.</p>
       <a className="inline-block text-sm underline underline-offset-4" href="https://developers.facebook.com/documentation/ads-commerce/ads-ai-connectors/ads-mcp-server/ads-mcp-server-get-started" target="_blank" rel="noreferrer">Meta app setup guide</a>
     </div> : null}
     {needsPreview ? <Button variant="primary" className="pressable" disabled={disabled || pending} onClick={() => void choosePermissions()}>

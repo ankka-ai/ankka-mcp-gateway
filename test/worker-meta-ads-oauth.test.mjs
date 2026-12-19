@@ -13,6 +13,7 @@ const READ_SCOPE = 'ads_mcp_management ads_read';
 const APP_ID = '123456789012345'; // Synthetic public Meta App ID.
 const OAUTH_KEY = 'ankka-mcp-gateway/source-oauth/v1';
 const DIAGNOSTIC_KEY = 'ankka-mcp-gateway/source-oauth-diagnostic/v1';
+const META_APP_KEY = 'ankka-mcp-gateway/source-meta-app/v1';
 const config = {
   issuer: ISSUER, authorization_endpoint: 'https://www.facebook.com/v26.0/dialog/oauth',
   token_endpoint: 'https://graph.facebook.com/v26.0/oauth/access_token',
@@ -94,6 +95,8 @@ async function metaFixture(run, { endpoint = ENDPOINT, issuers = [ISSUER], metad
     const started = await post('/source-oauth/start', { ...startInput, ...input });
     await run({ started, registrations, imports, calls, storage: gateway.storage, sourceId: gateway.source.id, accessToken, refreshToken,
       failProviderReads() { providerReadable = false; },
+      read: async (path) => (await stub.fetch(new Request(`https://admin-state.invalid${path}`, {
+        headers: { 'x-ankka-actor-email': 'admin@example.com' } }))).json(),
       async finish() {
         const authorization = new URL((await started.clone().json()).authorizationUrl);
         return post('/source-oauth/callback', { actorEmail: 'admin@example.com', state: authorization.searchParams.get('state'),
@@ -129,6 +132,30 @@ test('Meta uses a pre-registered App ID with PKCE and imports only provider-conf
     assert.equal((await finish()).status, 409, 'callback replay cannot exchange or import again');
     assert.equal(imports.length, 1);
   });
+});
+
+test('Meta keeps the public App ID of a completed sign-in and offers it for the next one', async () => {
+  await metaFixture(async ({ started, finish, storage, sourceId, read }) => {
+    assert.equal(started.status, 200);
+    assert.equal(storage.snapshot(`${META_APP_KEY}/${sourceId}`), undefined, 'an unfinished sign-in saves nothing');
+    assert.deepEqual((await read('/source-removal')).metaAppIds, {});
+    assert.equal(Object.hasOwn(await read(`/management-mcp/diagnostics/${sourceId}`), 'metaAppId'), false);
+    assert.equal((await finish()).status, 200);
+    assert.equal(storage.snapshot(`${META_APP_KEY}/${sourceId}`), APP_ID);
+    assert.deepEqual((await read('/source-removal')).metaAppIds, { [sourceId]: APP_ID });
+    const diagnostic = await read(`/management-mcp/diagnostics/${sourceId}`);
+    assert.equal(diagnostic.metaAppId, APP_ID);
+    assert.equal(diagnostic.authorization.status, 'succeeded');
+    // A value this gateway did not write is never offered.
+    await storage.put(`${META_APP_KEY}/${sourceId}`, 'synthetic-app-secret');
+    assert.deepEqual((await read('/source-removal')).metaAppIds, {});
+    assert.equal(Object.hasOwn(await read(`/management-mcp/diagnostics/${sourceId}`), 'metaAppId'), false);
+  });
+  // A refused grant imported nothing, so its App ID is not kept.
+  await metaFixture(async ({ finish, storage, sourceId }) => {
+    assert.equal((await finish()).status, 409);
+    assert.equal(storage.snapshot(`${META_APP_KEY}/${sourceId}`), undefined);
+  }, { tokenScope: `${READ_SCOPE} ads_management` });
 });
 
 test('Meta refuses issuer drift and endpoint changes before registering or sending credentials', async () => {

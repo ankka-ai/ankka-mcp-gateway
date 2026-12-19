@@ -25,9 +25,10 @@ to the ad accounts you intend to share.
    callback shown on the connector:
    `https://<management-hostname>/__ankka/source-oauth/callback`.
    Enter the app's public numeric **Meta App ID** in the gateway. No app secret
-   or access token is accepted. The App ID is not saved in the connector draft;
-   it is bound to the short-lived authorization attempt and imported with the
-   connection metadata only after consent and permission verification.
+   or access token is accepted. The App ID is bound to the short-lived
+   authorization attempt and imported with the connection metadata only after
+   consent and permission verification. Your gateway then keeps this public ID
+   with the connector, so the next sign-in offers it again.
 5. Choose **Authorize connector** and complete Meta's consent flow. The gateway
    requests only `ads_mcp_management` and `ads_read`.
 6. Return to the gateway and check the connection. Review the actual synced
@@ -79,6 +80,16 @@ If a previous connection granted write permissions, remove that grant in Meta
 and authorize again with the restricted permission set. Do not bypass a refused
 grant by manually importing a broader token in Cloudflare. A denied connection
 does not revoke the Meta consent you just completed; you can remove it in Meta.
+
+## When the sign-in expires
+
+Meta's shared sign-in stops refreshing after about 60 days. The connector then
+shows **Reconnect required**, and `check_mcp_source_connection` in Gateway
+Management answers `authorization_required`. Choose **Reconnect**: the dialog
+offers the Meta App ID of the last completed sign-in, which you can change.
+`list_mcp_sources` and `diagnose_mcp_source` return the same public ID as
+`metaAppId`. It is removed with the connector. A connector that signed in
+before your gateway kept the ID has none saved; enter it once more.
 
 The provider permission check runs at connection time. Cloudflare subsequently
 owns token refresh. A live canary must establish that renewal preserves the

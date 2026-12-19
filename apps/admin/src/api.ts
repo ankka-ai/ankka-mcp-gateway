@@ -94,6 +94,8 @@ const managedSourceSchema = v.strictObject({
   allTools: v.optional(v.boolean()),
   status: sourceStatusSchema,
   toolMetadata: v.optional(toolMetadataSchema),
+  // The public Meta App ID of a Meta Ads connector's last completed sign-in.
+  metaAppId: v.optional(v.pipe(v.string(), v.regex(/^[1-9][0-9]{0,31}$/u))),
 })
 const managedSourcesSchema = v.strictObject({
   schemaVersion: v.literal(1),

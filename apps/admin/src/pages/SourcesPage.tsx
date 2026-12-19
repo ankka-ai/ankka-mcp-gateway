@@ -494,7 +494,7 @@ export function SourcesPage({ catalog = SOURCE_CATALOG }: SourcesPageProps) {
         {guidance ? <p className="mt-2 max-w-[80ch] text-sm leading-6 text-kumo-subtle">{guidance}</p> : null}
         {preflightFailed ? <p className="mt-1 break-all font-mono text-xs text-kumo-subtle">Error code: {action.failureCode}</p> : null}
         {signInPause && actionSource && action.canRenew === true && sources.applyMode === 'account_token' && shown.failureCode === 'source_connection_required' ? (
-          <SourceAuthorization key={`${action.actionId}-${actionSource.id}-${sources.revision}`} actionId={action.actionId} sourceId={actionSource.id} sourceUrl={actionSource.url} revision={sources.revision} disabled={!installationEnabled || isBusy || isCheckingSourceActions} />
+          <SourceAuthorization key={`${action.actionId}-${actionSource.id}-${sources.revision}`} actionId={action.actionId} sourceId={actionSource.id} sourceUrl={actionSource.url} revision={sources.revision} savedMetaAppId={actionSource.metaAppId} disabled={!installationEnabled || isBusy || isCheckingSourceActions} />
         ) : null}
         {shown.failureCode === 'source_credential_required' && action.credentialTarget && action.state === 'recovery_required' ? (
           <ServiceTokenInstructions target={action.credentialTarget} />
@@ -788,7 +788,7 @@ export function SourcesPage({ catalog = SOURCE_CATALOG }: SourcesPageProps) {
         description="Sign in with your provider to reconnect this connector for your team." closeLabel="Close reconnect" finalFocus={false}
         title={`Reconnect ${sources.sources.find(source => source.id === reconnect?.sourceId)?.label ?? 'connector'}`}>
         {reconnect && sources.sources.filter(source => source.id === reconnect.sourceId).map(source => <div key={source.id}>
-          <SourceAuthorization key={sources.revision} actionId={null} sourceId={source.id} sourceUrl={source.url} revision={sources.revision}
+          <SourceAuthorization key={sources.revision} actionId={null} sourceId={source.id} sourceUrl={source.url} revision={sources.revision} savedMetaAppId={source.metaAppId}
             disabled={isBusy || isCheckingSourceActions || sourceActions === null || sourceActionsError !== null || Boolean(blocker)} />
           {reconnect.url ? <p className="mt-4 text-sm text-kumo-subtle">Having trouble? <a className="underline underline-offset-4" href={reconnect.url} target="_blank" rel="noopener noreferrer">Open in Cloudflare</a> for manual setup.</p> : null}
         </div>)}
