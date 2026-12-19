@@ -335,6 +335,7 @@ belongs to the disposable-account qualification below.
 | GET account/zone Access apps, exact app and attached policies; POST source app/policy; PUT attached Team policy; POST, PUT and DELETE of the attached agent policy | Access: Apps and Policies Write |
 | POST and DELETE the connect page's own app, POST its one policy ([Team connect pages](TEAM_CONNECT_PAGES.md)) | Access: Apps and Policies Write |
 | GET/POST MCP servers; GET/PUT the exact owned Portal | MCP Portals Write |
+| For [Gateway Management's own service token](SERVICE_TOKEN_SOURCES.md#gateway-management) only: GET, POST, rotate and DELETE of that one service token; POST and DELETE of its Service Auth policy on the gateway's own management application; PUT of the token into Gateway Management's server record | Access: Service Tokens Write, with Access: Apps and Policies Write and MCP Portals Write. Optional: without it **Keep connected** is refused and nothing else changes |
 | GET/PUT/DELETE one Workers custom domain on the gateway's own Worker, the [agent entrance](AGENT_ACCESS.md#agent-entrance) hostname | Workers Scripts Write (the template's Workers: Editor) |
 
 Named teams add Cloudflare Access group create, update, and delete. Cloudflare's
@@ -373,6 +374,15 @@ qualification or proof that every narrower permission combination fails.
   create answer is resolved by listing that one application's policies. No
   service token is ever created, read, rotated or revoked, so the token needs
   no service-token permission. See [Agent access](AGENT_ACCESS.md).
+- Gateway Management's own service token: when an administrator chooses
+  **Keep connected** or **Renew token**, create or rotate the one service
+  token named for this installation, admit it with one Service Auth policy on
+  the gateway's own management application, and write it into Gateway
+  Management's server record. This is the only place your gateway handles a
+  service token's secret, and only inside that request. It needs **Access:
+  Service Tokens Edit**, which the template link does not include: add it when
+  you create or replace the token. No other service token is read, changed or
+  deleted.
 - Agent entrance: attach or detach one custom domain, the entrance hostname
   directly under the gateway's zone, on the gateway's own Worker. The write is
   recorded before it is sent and read back after it; a lost answer is resolved

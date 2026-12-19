@@ -29,6 +29,17 @@ Notable public product and repository changes are recorded here.
   `diagnose_mcp_source`. A connector that signed in on an earlier release has
   none saved until its next sign-in.
 
+- Keep Gateway Management connected without signing in again. In
+  **Connectors**, **Keep connected** moves Gateway Management from your shared
+  sign-in, which Cloudflare ends 14 days after you sign in, to an Access
+  service token that does not expire. Your gateway creates the token in your
+  Cloudflare account, admits only that token on its own management
+  application, and writes it straight into Cloudflare. It never stores, logs
+  or shows the secret. Calls through your Portal then act as the administrator
+  who turned this on. The management token needs one more permission for
+  this, **Access: Service Tokens Edit**. Tool names in your Portal change
+  once. **Renew token** replaces the secret later.
+
 - Recover a connector deleted in Cloudflare. Connectors marks the missing
   server, other connections stay checkable, and Team shows saved assignments
   for review. When Cloudflare has already removed the mapping and all owned
