@@ -4,6 +4,13 @@ Notable public product and repository changes are recorded here.
 
 ## Unreleased
 
+- Fix Meta Ads sign-in, which stopped with "could not start Meta
+  authorization". Meta moved its sign-in endpoints from Graph API `v26.0` to
+  `v27.0`, and your gateway accepts only the exact reviewed endpoints. It now
+  accepts `v27.0`. When Meta next moves the version, the dialog says so and
+  `diagnose_mcp_source` records `provider_api_version_changed`, instead of
+  asking you to try again.
+
 - Show **Reconnect required** when a connector's shared sign-in has expired.
   Once Cloudflare can no longer refresh the sign-in, it refuses the sync
   request itself and still lists the connection as connected, so the connector

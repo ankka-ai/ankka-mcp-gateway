@@ -24,8 +24,8 @@ async function assertSourceOauthRestart(endpoint, { extraGrant, oauthScopes } = 
   let runtime, exchanges = 0, imports = 0;
   const trace = [];
   const accessToken = randomBytes(32).toString('base64url'), refreshToken = randomBytes(32).toString('base64url');
-  const config = meta ? { issuer: 'https://www.facebook.com/ads', authorization_endpoint: 'https://www.facebook.com/v26.0/dialog/oauth',
-    token_endpoint: 'https://graph.facebook.com/v26.0/oauth/access_token', registration_endpoint: 'https://mcp.facebook.com/.well-known/register/ads',
+  const config = meta ? { issuer: 'https://www.facebook.com/ads', authorization_endpoint: 'https://www.facebook.com/v27.0/dialog/oauth',
+    token_endpoint: 'https://graph.facebook.com/v27.0/oauth/access_token', registration_endpoint: 'https://mcp.facebook.com/.well-known/register/ads',
     code_challenge_methods_supported: ['S256'] } : { issuer: 'https://identity.example.net', authorization_endpoint: 'https://identity.example.net/authorize',
     token_endpoint: 'https://identity.example.net/token', registration_endpoint: 'https://identity.example.net/register',
     code_challenge_methods_supported: ['S256'] };
@@ -56,7 +56,7 @@ async function assertSourceOauthRestart(endpoint, { extraGrant, oauthScopes } = 
       if (!meta) tokens.scope = scope ?? '';
       return Response.json(tokens);
     }
-    if (meta && url.href === 'https://graph.facebook.com/v26.0/me/permissions') {
+    if (meta && url.href === 'https://graph.facebook.com/v27.0/me/permissions') {
       assert.equal(request.headers.get('authorization'), `Bearer ${accessToken}`);
       return Response.json({ data: [...scope.split(' '), ...(extraGrant ? [extraGrant] : [])]
         .map((permission) => ({ permission, status: 'granted' })) });

@@ -8,15 +8,15 @@ import { pausedGateway, sourceUrl } from '../apps/installer/test-runtime/paused-
 const ENDPOINT = 'https://mcp.facebook.com/ads';
 const ISSUER = 'https://www.facebook.com/ads';
 const METADATA = 'https://www.facebook.com/.well-known/oauth-authorization-server/ads';
-const PERMISSIONS = 'https://graph.facebook.com/v26.0/me/permissions';
+const PERMISSIONS = 'https://graph.facebook.com/v27.0/me/permissions';
 const READ_SCOPE = 'ads_mcp_management ads_read';
 const APP_ID = '123456789012345'; // Synthetic public Meta App ID.
 const OAUTH_KEY = 'ankka-mcp-gateway/source-oauth/v1';
 const DIAGNOSTIC_KEY = 'ankka-mcp-gateway/source-oauth-diagnostic/v1';
 const META_APP_KEY = 'ankka-mcp-gateway/source-meta-app/v1';
 const config = {
-  issuer: ISSUER, authorization_endpoint: 'https://www.facebook.com/v26.0/dialog/oauth',
-  token_endpoint: 'https://graph.facebook.com/v26.0/oauth/access_token',
+  issuer: ISSUER, authorization_endpoint: 'https://www.facebook.com/v27.0/dialog/oauth',
+  token_endpoint: 'https://graph.facebook.com/v27.0/oauth/access_token',
   registration_endpoint: 'https://mcp.facebook.com/.well-known/register/ads',
   response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'],
   token_endpoint_auth_methods_supported: ['none'], code_challenge_methods_supported: ['S256'],
@@ -163,10 +163,9 @@ test('Meta refuses issuer drift and endpoint changes before registering or sendi
     { issuers: ['https://identity.example.net'] },
     { issuers: [ISSUER, 'https://identity.example.net'] },
     { metadata: { issuer: 'https://www.facebook.com/' } },
-    { metadata: { token_endpoint: 'https://graph.facebook.com/v26.0/other' } },
-    { metadata: { token_endpoint: 'https://graph.facebook.com/v27.0/oauth/access_token' } },
+    { metadata: { token_endpoint: 'https://graph.facebook.com/v27.0/other' } },
     { metadata: { token_endpoint: 'https://www.facebook.com/token' } },
-    { metadata: { authorization_endpoint: 'https://www.facebook.com/v26.0/dialog/oauth?scope=ads_management' } },
+    { metadata: { authorization_endpoint: 'https://www.facebook.com/v27.0/dialog/oauth?scope=ads_management' } },
     { metadata: { registration_endpoint: 'https://mcp.facebook.com/.well-known/register/other' } },
     { metadata: { registration_endpoint: 'https://mcp.facebook.com.example.net/register' } },
     { metadata: { code_challenge_methods_supported: ['plain'] } },
@@ -182,6 +181,22 @@ test('Meta refuses issuer drift and endpoint changes before registering or sendi
     assert.equal(imports.length, 0);
     assert.equal(storage.snapshot(OAUTH_KEY), undefined);
   }, options);
+});
+
+test('Meta at another Graph API version is refused and named as a provider change', async () => {
+  for (const metadata of [
+    { token_endpoint: 'https://graph.facebook.com/v28.0/oauth/access_token' },
+    { authorization_endpoint: 'https://www.facebook.com/v26.0/dialog/oauth' },
+  ]) await metaFixture(async ({ started, registrations, imports, storage, sourceId }) => {
+    assert.equal(started.status, 409, JSON.stringify(metadata));
+    assert.equal((await started.json()).error, 'source_oauth_provider_changed');
+    assert.equal(registrations.length, 0);
+    assert.equal(imports.length, 0);
+    assert.equal(storage.snapshot(OAUTH_KEY), undefined);
+    const { at, ...diagnostic } = storage.snapshot(`${DIAGNOSTIC_KEY}/${sourceId}`);
+    assert.ok(Number.isFinite(Date.parse(at)));
+    assert.deepEqual(diagnostic, { stage: 'discovery', reason: 'provider_api_version_changed', status: 'failed', httpStatus: 200 });
+  }, { metadata });
 });
 
 test('Meta refuses missing read capabilities', async () => {

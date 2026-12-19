@@ -636,6 +636,7 @@ const ERROR_MESSAGES = new Map([
   ['source_oauth_invalid', 'This authorization attempt is no longer valid. Start again from your connector.'],
   ['source_oauth_unavailable', 'This connector could not be authorized here. Try again, or open it in Cloudflare for manual OAuth setup.'],
   ['source_oauth_redirect_not_allowed', 'This connector’s Cloudflare Access application does not allow your gateway callback. Add the URL below to its Managed OAuth redirect allowlist, then try again.'],
+  ['source_oauth_provider_changed', 'The provider moved its sign-in to a newer API version than this gateway release has reviewed. Nothing was sent to it. Check for a gateway update, then sign in again.'],
   ['source_oauth_meta_app_required', 'Enter your Meta App ID and register the callback URL shown on this connector. Meta does not allow automatic registration for this client.'],
   ['source_oauth_scope_unsupported', 'The provider did not confirm the requested permissions or granted extra access. Your gateway stopped before importing credentials.'],
   ['bigquery_setup_invalid', 'Review the query project and dataset names before continuing.'],

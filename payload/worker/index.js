@@ -6159,6 +6159,13 @@ async function discoverSourceOauth(sourceUrl) {
   const endpoints = {};
   for (const name of ['authorization_endpoint', 'token_endpoint', 'registration_endpoint']) {
     const endpoint = oauthEndpoint(metadata[name]);
+    // Meta's endpoints are pinned, API version included. The same endpoint at
+    // another version is a provider change this release has not reviewed, and
+    // is named as such; it is refused like any other difference.
+    if (endpoint && sourceUrl === META_ADS_MCP_URL && metadata[name] !== META_ADS_OAUTH[name] &&
+        metaApiPath(metadata[name]) === metaApiPath(META_ADS_OAUTH[name])) {
+      sourceOauthDiagnosticFailure('discovery', 'provider_api_version_changed', 200, 'source_oauth_provider_changed');
+    }
     if (!endpoint || (sourceUrl === META_ADS_MCP_URL
       ? metadata[name] !== META_ADS_OAUTH[name]
       : endpoint.origin !== issuer.origin)) sourceOauthFailure();
@@ -6179,20 +6186,24 @@ const GORGIAS_MCP_URL = 'https://mcp.gorgias.com/mcp';
 const GORGIAS_IDENTITY = ['openid', 'email', 'profile', 'offline'];
 const GORGIAS_DEFAULT = [...GORGIAS_IDENTITY, 'tickets:read'];
 const META_ADS_MCP_URL = 'https://mcp.facebook.com/ads';
-const META_ADS_TOKEN_ENDPOINT = 'https://graph.facebook.com/v26.0/oauth/access_token';
+const META_ADS_TOKEN_ENDPOINT = 'https://graph.facebook.com/v27.0/oauth/access_token';
 // Meta's reviewed OAuth endpoints span three origins. Keep this exception
 // specific to this resource and these exact endpoints, including API version.
 const META_ADS_OAUTH = Object.freeze({
   issuer: 'https://www.facebook.com/ads',
-  authorization_endpoint: 'https://www.facebook.com/v26.0/dialog/oauth',
+  authorization_endpoint: 'https://www.facebook.com/v27.0/dialog/oauth',
   token_endpoint: META_ADS_TOKEN_ENDPOINT,
   registration_endpoint: 'https://mcp.facebook.com/.well-known/register/ads',
 });
+/** A Meta endpoint with its Graph API version replaced, to tell a version move from any other change. */
+function metaApiPath(endpoint) {
+  return isText(endpoint) ? endpoint.replace(/\/v[0-9]{1,3}\.[0-9]{1,2}\//u, '/v0.0/') : null;
+}
 const META_ADS_READ_SCOPES = Object.freeze(['ads_mcp_management', 'ads_read']);
 // Facebook Login can include its default identity permission without a request.
 // No other unrequested permission, including other read scopes, is accepted.
 const META_ADS_GRANTED_SCOPES = Object.freeze([...META_ADS_READ_SCOPES, 'public_profile']);
-const META_ADS_PERMISSIONS_URL = 'https://graph.facebook.com/v26.0/me/permissions';
+const META_ADS_PERMISSIONS_URL = 'https://graph.facebook.com/v27.0/me/permissions';
 
 // The dashboard and Management handoff share one permission preview and
 // re-discover the supported list on submission. No provider call registers
