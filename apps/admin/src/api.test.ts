@@ -879,4 +879,18 @@ describe('connector reconnect destinations', () => {
       await expect(new HttpGatewayAdminApi().checkSourceConnection(sourceId)).rejects.toMatchObject({ code: 'response_invalid' })
     }
   })
+
+  it('reads tool-call analytics for one range and status, and refuses counts that do not match the days', async () => {
+    const answer = { schemaVersion: 1, status: 'error', days: ['2026-12-18', '2026-12-19'], counts: [0, 3],
+      sources: [{ sourceId: 'source-1111111111111111', counts: [0, 3] }, { sourceId: 'source-2222222222222222', counts: null }] }
+    const fetch = vi.fn(async () => Response.json(answer))
+    vi.stubGlobal('fetch', fetch)
+    expect(await new HttpGatewayAdminApi().getAnalytics(7, 'error')).toEqual(answer)
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/analytics?days=7&status=error', expect.objectContaining({ credentials: 'same-origin', redirect: 'error' }))
+    for (const invalid of [{ counts: [3] }, { counts: [0, -1] }, { days: ['yesterday', 'today'] }, { status: 'success' },
+      { sources: [{ sourceId: 'source-1111111111111111', counts: [3] }] }, { sources: [{ sourceId: 'server-1', counts: null }] }, { total: 3 }]) {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...answer, ...invalid })))
+      await expect(new HttpGatewayAdminApi().getAnalytics(7, 'error')).rejects.toMatchObject({ code: 'response_invalid' })
+    }
+  })
 })

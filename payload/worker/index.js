@@ -698,6 +698,7 @@ const INTERNAL_TEAM_ACTIONS_PATH = '/team-actions';
 const INTERNAL_MANAGEMENT_CHANGES_PATH = '/management-credential-actions';
 const INTERNAL_MANAGEMENT_VERIFY_PATH = '/management-credential/verify';
 const INTERNAL_MANAGEMENT_STATUS_PATH = '/management-credential/status';
+const INTERNAL_ANALYTICS_PATH = '/analytics';
 const STORAGE_KEY = 'ankka-mcp-gateway/uninstall-state/v1';
 const STATUS_KEY = 'ankka-mcp-gateway/public-status/v1';
 const SOURCE_REMOVAL_KEY = 'ankka-mcp-gateway/source-removal/v1';
@@ -5229,6 +5230,79 @@ function syncedConnectionState(result, serviceToken) {
   return result.status === 'ready' ? 'connected' : null;
 }
 
+// Tool-call counts are Cloudflare's own daily totals for this gateway's Portal
+// and its servers. They name no person and no tool, and nothing here stores them.
+const ANALYTICS_WINDOWS = Object.freeze([7, 30, 90]);
+const ANALYTICS_STATUSES = Object.freeze(['all', 'error']);
+const ANALYTICS_READ_TIMEOUT_MS = 20_000;
+const ANALYTICS_DAY_MS = 86_400_000;
+
+/** The last `days` UTC calendar days, oldest first. Cloudflare counts the trailing `days` × 24 hours, so each of them lies wholly inside its window. */
+function analyticsDays(days, now) {
+  const today = Math.floor(now / ANALYTICS_DAY_MS) * ANALYTICS_DAY_MS;
+  return Array.from({ length: days }, (_, index) => new Date(today - (days - 1 - index) * ANALYTICS_DAY_MS).toISOString().slice(0, 10));
+}
+
+/** One count per requested day. Cloudflare leaves out days without calls; null when its answer is not the documented shape. */
+function analyticsCounts(result, days) {
+  if (!isRecord(result) || !Array.isArray(result.series)) return null;
+  const counts = new Map();
+  for (const entry of result.series) {
+    if (!isRecord(entry) || !isText(entry.day) || !Number.isSafeInteger(entry.count) || entry.count < 0) return null;
+    counts.set(entry.day, entry.count);
+  }
+  return days.map((day) => counts.get(day) ?? 0);
+}
+
+/**
+ * Daily tool calls of one status, for the Portal and for each installed connector.
+ * One request reads one status, so the Portal and every connector fit a single
+ * invocation's subrequests. A connector whose own read fails reports null.
+ */
+async function readToolCallAnalytics(storage, env, span, status, actorEmail, now = Date.now()) {
+  const refusal = (code, error) => fixedJson(code, { schemaVersion: 1, error });
+  if (!ANALYTICS_WINDOWS.includes(span) || !ANALYTICS_STATUSES.includes(status)) return refusal(400, 'analytics_invalid');
+  if (!normalizedActor(actorEmail) || !await managementOperationActorAllowed(storage, env, actorEmail)) return refusal(403, 'access_required');
+  const sources = safeManagementSources(await storage.get(SOURCES_KEY));
+  const control = safeManagementControl(await storage.get(CONTROL_KEY));
+  if (!sources || !control || !safeProviderId(control.portal?.id)) return refusal(503, 'analytics_unavailable');
+  const token = managementCredential(env);
+  if (!token) return refusal(409, 'management_credential_required');
+  const signal = AbortSignal.timeout(ANALYTICS_READ_TIMEOUT_MS);
+  const read = (scope, id) => providerCall(`/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/analytics/${scope}/` +
+    `${encodeURIComponent(id)}/tool-calls/timeseries?granularity=daily&days=${span}&tz=utc&response_status=${status}`, token, { signal });
+  const installed = sources.sources.filter((source) => source.status === 'installed').map((source) => ({ sourceId: source.id,
+    serverId: control.sourceOwnership.find((entry) => entry.sourceId === source.id)?.resources[0]?.provider?.id }));
+  const [portal, ...servers] = await Promise.all([read('portals', control.portal.id),
+    ...installed.map(({ serverId }) => (safeProviderId(serverId) ? read('servers', serverId) : null))]);
+  if (portal.status === 'auth') return refusal(409, 'management_credential_required');
+  const days = analyticsDays(span, now);
+  const counts = portal.status === 'ok' ? analyticsCounts(portal.result, days) : null;
+  if (!counts) return refusal(502, 'analytics_unavailable');
+  return fixedJson(200, { schemaVersion: 1, status, days, counts,
+    sources: installed.map(({ sourceId }, index) => ({ sourceId,
+      counts: servers[index]?.status === 'ok' ? analyticsCounts(servers[index].result, days) : null })) });
+}
+
+async function handleAnalytics(request, env) {
+  if (request.method !== 'GET') return fixedJson(405, { schemaVersion: 1, error: 'method_not_allowed' }, { allow: 'GET' });
+  const access = await managementActor(request, env);
+  if (access.response) return access.response;
+  const query = new URL(request.url).searchParams;
+  const span = Number(query.get('days'));
+  const status = query.get('status');
+  const stub = adminStateStub(env, 'v1:management');
+  if (!ANALYTICS_WINDOWS.includes(span) || !ANALYTICS_STATUSES.includes(status)) return fixedJson(400, { schemaVersion: 1, error: 'analytics_invalid' });
+  if (!stub) return fixedJson(503, { schemaVersion: 1, error: 'analytics_unavailable' });
+  try {
+    return await stub.fetch(new Request(`https://admin-state.invalid${INTERNAL_ANALYTICS_PATH}?days=${span}&status=${status}`, {
+      headers: { 'x-ankka-actor-email': access.actorEmail },
+    }));
+  } catch {
+    return fixedJson(503, { schemaVersion: 1, error: 'analytics_unavailable' });
+  }
+}
+
 async function handleSourceConnection(request, env) {
   if (request.method !== 'POST') return fixedJson(405, { schemaVersion: 1, error: 'method_not_allowed' }, { allow: 'POST' });
   const access = await managementActor(request, env);
@@ -8549,6 +8623,12 @@ export class AdminState {
     const sourceConnection = /^\/sources\/(source-[a-f0-9]{16})\/connection$/u.exec(requestUrl.pathname);
     if (sourceConnection && request.method === 'POST') {
       return this.checkSourceConnection(sourceConnection[1], request.headers.get('x-ankka-actor-email'));
+    }
+    // A usage read changes nothing here, so it waits behind no queued mutation.
+    if (request.method === 'GET' && requestUrl.pathname === INTERNAL_ANALYTICS_PATH) {
+      return readToolCallAnalytics(this.state.storage, this.env, Number(requestUrl.searchParams.get('days')),
+        requestUrl.searchParams.get('status'), request.headers.get('x-ankka-actor-email'))
+        .catch(() => fixedJson(503, { schemaVersion: 1, error: 'analytics_unavailable' }));
     }
     // The agent entrance must not wait behind a Team save: admission reads, and
     // its audit line writes only its own key.
@@ -13952,6 +14032,7 @@ export default {
       return handleTeam(request, env);
     }
     if (url.pathname.startsWith('/api/management-credential/')) return handleManagementCredential(request, env);
+    if (url.pathname === '/api/analytics') return handleAnalytics(request, env);
     if (url.pathname === '/api/connect' || url.pathname.startsWith('/api/connect/')) return handleConnectAdmin(request, env);
     if (url.pathname === CONNECT_PATH || url.pathname.startsWith(`${CONNECT_PATH}/`)) return handleConnectPage(request, env);
     if (url.pathname === '/api/source-actions' || url.pathname.startsWith('/api/source-actions/')) {

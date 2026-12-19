@@ -28,6 +28,13 @@ Notable public product and repository changes are recorded here.
   `diagnose_mcp_source`. A connector that signed in on an earlier release has
   none saved until its next sign-in.
 
+- Add an Analytics page. It shows tool calls through your gateway over the
+  last 7, 30 or 90 days: the total, failed calls, calls per day and calls per
+  connector. Your gateway reads Cloudflare's own counts with the management
+  token's existing MCP Portals permission, stores none of them and sends
+  nothing to Ankka. The numbers are totals only, with no people and no tool
+  names.
+
 - Keep Gateway Management connected without signing in again. In
   **Connectors**, **Keep connected** moves Gateway Management from your shared
   sign-in, which Cloudflare ends 14 days after you sign in, to an Access
