@@ -6,10 +6,10 @@ const MANAGEMENT_SOURCE_ID = 'source-616e6b6b616d6370';
 // Reserved IDs distinguish gateway-hosted API sources throughout the receipt lifecycle.
 const API_SOURCE_ID = /^source-a9[a-f0-9]{14}$/u;
 const API_SOURCE_PATH = /^\/api\/api-sources\/([a-z][a-z0-9-]{0,31})\/mcp$/u;
-// A reserved source identity for gateway feedback, installed and assigned like any other source.
+// Gateway Essentials keeps the Feedback identity, endpoint and Team policies.
 const FEEDBACK_SOURCE_ID = 'source-666565646261636b';
 const FEEDBACK_MCP_PATH = '/api/feedback/mcp';
-// A reserved source identity for the operator-written source map ("Start here"), installed like any other source.
+// Reserve the retired guide endpoint so existing ownership receipts can be verified and removed.
 const GUIDE_SOURCE_ID = 'source-67756964656d6170';
 const GUIDE_MCP_PATH = '/api/guide/mcp';
 function nativeSourceId(id) { return id === MANAGEMENT_SOURCE_ID || id === FEEDBACK_SOURCE_ID || id === GUIDE_SOURCE_ID || API_SOURCE_ID.test(id); }
@@ -5109,7 +5109,7 @@ async function gatewayToolDefinitions(source, env) {
   if (source.url !== nativeSourceUrl(source, env)) return null;
   if (source.id === MANAGEMENT_SOURCE_ID) return managementToolDefinitions(env);
   if (source.id === FEEDBACK_SOURCE_ID) return feedbackToolDefinitions();
-  if (source.id === GUIDE_SOURCE_ID) return guideToolDefinitions();
+  if (source.id === GUIDE_SOURCE_ID) return [];
   const connectionKey = apiConnectionKey(source.url, env);
   if (!connectionKey || !env.API_SOURCE_RUNTIME) return null;
   try {
@@ -9247,8 +9247,8 @@ export class AdminState {
           revision: current.revision,
         });
         const builtin = input.source.url === managementSourceUrl(this.env);
-        const reservedId = input.source.url === feedbackSourceUrl(this.env) ? FEEDBACK_SOURCE_ID
-          : input.source.url === guideSourceUrl(this.env) ? GUIDE_SOURCE_ID : null;
+        if (input.source.url === guideSourceUrl(this.env)) return sourceToolsRefusal(400, 'source_invalid');
+        const reservedId = input.source.url === feedbackSourceUrl(this.env) ? FEEDBACK_SOURCE_ID : null;
         const apiSource = apiConnectionKey(input.source.url, this.env) !== null;
         if (builtin || apiSource || reservedId) {
           try { await verifyGatewaySource(input.source, this.env); } catch { return sourceToolsRefusal(400, 'source_invalid'); }
@@ -9804,6 +9804,7 @@ async function handleSourceDiscovery(request, env, authorizedAccess = null) {
   if (!sameOriginMutation(request)) return fixedJson(403, { schemaVersion: 1, error: 'origin_required' });
   const input = await readJsonInput(request);
   if (!exactKeys(input, ['url'])) return fixedJson(400, { schemaVersion: 1, error: 'source_url_invalid' });
+  if (input.url === guideSourceUrl(env)) return sourceToolsRefusal(400, 'source_invalid');
   // Whether the URL sits behind a self-hosted Access application in this
   // account, so it can be reached with an Access service token instead.
   const tokenCovered = async () => {
@@ -9817,12 +9818,11 @@ async function handleSourceDiscovery(request, env, authorizedAccess = null) {
   };
   try {
     const gatewayTools = input.url === managementSourceUrl(env) ? managementToolDefinitions(env)
-      : input.url === feedbackSourceUrl(env) ? feedbackToolDefinitions()
-      : input.url === guideSourceUrl(env) ? guideToolDefinitions() : null;
+      : input.url === feedbackSourceUrl(env) ? feedbackToolDefinitions() : null;
     let discovered;
     try {
       discovered = gatewayTools
-        ? { endpoint: input.url, protocolVersion: '2025-06-18', authMode: 'oauth',
+        ? { endpoint: input.url, protocolVersion: input.url === feedbackSourceUrl(env) ? '2025-11-25' : '2025-06-18', authMode: 'oauth',
           tools: gatewayTools.map((tool) => ({ name: tool.name, description: tool.description,
             readOnlyHint: tool.annotations.readOnlyHint, destructiveHint: tool.annotations.destructiveHint, defaultSelected: true })) }
         : await inspectMcpSource(input.url);
@@ -12210,10 +12210,10 @@ async function verifyGatewaySource(source, env) {
         source.enabledTools.some((name) => !tools.some((tool) => tool.name === name))) throw new SourceDiscoveryError(400, 'source_invalid');
     return;
   }
-  const gatewayTools = source.url === feedbackSourceUrl(env) ? FEEDBACK_MCP_TOOLS : source.url === guideSourceUrl(env) ? GUIDE_MCP_TOOLS : null;
-  if (gatewayTools) {
+  if (source.url === guideSourceUrl(env)) throw new SourceDiscoveryError(400, 'source_invalid');
+  if (source.url === feedbackSourceUrl(env)) {
     if (source.authMode !== 'oauth' || source.enabledTools.length === 0 ||
-        source.enabledTools.some((name) => !gatewayTools.some((tool) => tool.name === name))) {
+        source.enabledTools.some((name) => !FEEDBACK_MCP_TOOLS.some((tool) => tool.name === name))) {
       throw new SourceDiscoveryError(400, 'source_invalid');
     }
     return;
@@ -12417,14 +12417,12 @@ const FEEDBACK_INSTRUCTIONS = 'Use submit_gateway_feedback when a connected sour
 const GUIDE_TEXT_MAX = 16_000;
 const MCP_GUIDE_TEXT_INPUT = { type: 'string', minLength: 1, maxLength: GUIDE_TEXT_MAX, contentMediaType: 'text/plain',
   description: 'The source map your team wants every session to read first: which connected source owns which facts, what each is not for, and where the method and vocabulary are. Plain text or Markdown.' };
-const GUIDE_MCP_TOOLS = [
-  ['get_source_map', 'Call this first for any business or data question. Returns the source map your gateway operators wrote: which connected source owns which facts, what each source is not for, and where the method and vocabulary are kept. Read it before searching for tools. Short; maintained by the operators, not generated.', mcpObject({}, []), 'read'],
-].map(([name, description, inputSchema, route]) => ({ name, description, inputSchema, route,
-  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }));
-function guideToolDefinitions() {
-  return GUIDE_MCP_TOOLS.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations }));
-}
-const GUIDE_INSTRUCTIONS = 'Call get_source_map first for any business or data question. It says which connected source owns which facts and where the method and vocabulary are.';
+const GUIDE_SKILL_URI = 'skill://start-here/SKILL.md';
+const GUIDE_FRONTMATTER = Object.freeze({
+  name: 'start-here',
+  description: 'Use before answering business or data questions to choose the right connected sources, understand their limits and find the team’s methods and vocabulary.',
+});
+const ESSENTIALS_INSTRUCTIONS = 'Use the start-here skill before choosing sources for a business or data question. ' + FEEDBACK_INSTRUCTIONS;
 const MCP_API_DEFINITION_INPUT = { type: 'string', maxLength: 24576, contentMediaType: 'application/json' };
 const MCP_CONNECT_REVISION_INPUT = { type: 'integer', minimum: 0, description: 'The revision get_connect_examples returned; 0 before any examples are saved.' };
 const MCP_CONNECT_EXAMPLES_INPUT = { type: 'array', maxItems: 60, items: mcpObject({
@@ -12471,8 +12469,8 @@ const MANAGEMENT_MCP_TOOLS = [
   ['remove_mcp_source', 'Remove a source and its owned resources after explicit instruction. Its tools and assignments stop being available.', mcpObject({ revision: MCP_REVISION_INPUT, sourceId: MCP_SOURCE_INPUT }), 'DELETE', 'source'],
   ['list_gateway_feedback', FEEDBACK_LIST_DESCRIPTION, FEEDBACK_LIST_INPUT, 'POST', 'feedback-list'],
   ['resolve_gateway_feedback', 'Mark a feedback report resolved with a short reference such as a commit, pull request or note, or reopen it. Read it with list_gateway_feedback first.', mcpObject({ feedbackId: MCP_FEEDBACK_ID_INPUT, status: { type: 'string', enum: ['resolved', 'open'] }, resolution: { type: 'string', minLength: 1, maxLength: 500 } }, ['feedbackId', 'status']), 'POST', 'feedback-resolve'],
-  ['get_gateway_guide', 'Read the source map the Start here connector returns, who last wrote it and when, or the generated default when none is written.', mcpObject({}, []), 'POST', 'guide-read'],
-  ['set_gateway_guide', 'Replace the source map the Start here connector returns to every assigned session. Write it as the one page a session should read first: which source owns which facts, what each is not for, where the method and vocabulary live. Keep it short and maintain it in one place.', mcpObject({ text: MCP_GUIDE_TEXT_INPUT }), 'POST', 'guide-write'],
+  ['get_gateway_guide', 'Read the Start Here skill body, its author and edit time, or the generated source list before the first edit.', mcpObject({}, []), 'POST', 'guide-read'],
+  ['set_gateway_guide', 'Replace the Start Here skill body for everyone assigned Gateway Essentials. Write Markdown about which facts each source owns, its limits and where to find methods and vocabulary. The gateway supplies the frontmatter.', mcpObject({ text: MCP_GUIDE_TEXT_INPUT }), 'POST', 'guide-write'],
   ['get_connect_examples', 'Read the example questions shown on the team connect pages, their revision, the installed sources an example can name, each team’s sources and page link, and whether the pages are on. A person sees an example only when they can use every source it names.', mcpObject({}, []), 'GET', 'connect-read'],
   ['set_connect_examples', 'Replace every example question on the team connect pages with the reviewed list, using the revision from get_connect_examples. Write each question the way the team would ask it, describe in answer what the response shows, and name the sources it needs: people who cannot use all of them do not see it.', mcpObject({ expectedRevision: MCP_CONNECT_REVISION_INPUT, examples: MCP_CONNECT_EXAMPLES_INPUT }), 'PUT', 'connect-write'],
 ].map(([name, description, inputSchema, method, route]) => ({ name, description, inputSchema, method, route,
@@ -12806,8 +12804,7 @@ function feedbackStoreCall(env, operation, input, actorEmail) {
     body: canonicalJson({ schemaVersion: 1, ...input }) }));
 }
 
-// The operator-written source map ("Start here"). One text, replaced whole,
-// read by every assigned session before it searches for tools.
+// Operators edit the skill body. Its name, description and resource URI are fixed.
 const GUIDE_KEY = 'ankka-mcp-gateway/guide/v1';
 
 function safeGuideState(value) {
@@ -12819,8 +12816,11 @@ function safeGuideState(value) {
 
 /** Without an operator text, the map is the installed sources as the Portal names them. */
 function defaultGuideText(sources) {
-  const lines = (sources?.sources ?? []).filter((source) => source.status === 'installed')
-    .map((source) => `- ${source.company ? `${source.company} · ` : ''}${source.label}: ${source.allTools ? 'all tools' : `${source.enabledTools.length} tools`}`);
+  const lines = (sources?.sources ?? []).filter((source) => source.status === 'installed' && source.id !== GUIDE_SOURCE_ID)
+    .map((source) => {
+      const count = source.enabledTools.length;
+      return `- ${sourceDisplayName(source)}: ${source.allTools ? 'all tools' : `${count} ${count === 1 ? 'tool' : 'tools'}`}`;
+    });
   return ['No source map has been written for this gateway yet. Connected sources:', ...lines,
     'Gateway operators replace this text with set_gateway_guide on Gateway Management.'].join('\n');
 }
@@ -12855,15 +12855,33 @@ function guideStoreCall(env, operation, input, actorEmail) {
 }
 
 const NATIVE_MCP_PROTOCOLS = ['2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28'];
-const FEEDBACK_NATIVE = Object.freeze({ sourceId: FEEDBACK_SOURCE_ID, path: FEEDBACK_MCP_PATH, url: feedbackSourceUrl, serverName: 'ankka-gateway-feedback',
-  instructions: FEEDBACK_INSTRUCTIONS, tools: FEEDBACK_MCP_TOOLS, definitions: feedbackToolDefinitions, call: feedbackStoreCall });
-const GUIDE_NATIVE = Object.freeze({ sourceId: GUIDE_SOURCE_ID, path: GUIDE_MCP_PATH, url: guideSourceUrl, serverName: 'ankka-gateway-guide',
-  instructions: GUIDE_INSTRUCTIONS, tools: GUIDE_MCP_TOOLS, definitions: guideToolDefinitions, call: guideStoreCall });
+// Only setup and catalogue requests may reuse the administrator's discovery context.
+const ESSENTIALS_DISCOVERY = new Set(['initialize', 'server/discover', 'notifications/initialized',
+  'ping', 'tools/list', 'prompts/list', 'resources/list', 'resources/templates/list']);
 
-/** One gateway-hosted MCP endpoint: fixed tools, per-person assignment, the store behind the management object. */
-async function handleNativeMcp(request, env, native) {
+async function serveGuideSkill(env, actorEmail, message, reply, error) {
+  const { method, params = {} } = message;
+  const uri = GUIDE_SKILL_URI;
+  const list = method === 'skills/list';
+  const allowed = list ? ['_meta'] : ['uri', '_meta'];
+  if (!isRecord(params) || (!list && params.uri !== uri) || Object.keys(params).some((key) => !allowed.includes(key))) {
+    return error(-32602, 'Invalid params');
+  }
+  try {
+    const response = await guideStoreCall(env, 'read', {}, actorEmail);
+    const guide = response.ok && await readJsonInput(response, 256 * 1024);
+    if (!isText(guide?.text)) return error(-32603, 'Guide unavailable');
+    const frontmatter = GUIDE_FRONTMATTER;
+    const text = `---\nname: ${frontmatter.name}\ndescription: ${JSON.stringify(frontmatter.description)}\n---\n\n${guide.text}\n`;
+    if (method === 'resources/read') return reply({ contents: [{ uri, mimeType: 'text/markdown', text }] });
+    const skill = { uri, frontmatter, resources: [{ uri, digest: await sha256(text), size: new TextEncoder().encode(text).byteLength }] };
+    return reply(list ? { skills: [skill] } : { skill });
+  } catch { return error(-32603, 'Guide unavailable'); }
+}
+
+async function handleEssentialsMcp(request, env) {
   const url = new URL(request.url);
-  const endpoint = native.url(env);
+  const endpoint = feedbackSourceUrl(env);
   if (!endpoint || request.url !== endpoint) return sourceToolsRefusal(404, 'not_found');
   if (request.headers.has('origin') && request.headers.get('origin') !== url.origin) return sourceToolsRefusal(403, 'origin_required');
   if (request.method !== 'POST') return new Response(null, { status: 405, headers: { ...PUBLIC_HEADERS, allow: 'POST' } });
@@ -12874,41 +12892,51 @@ async function handleNativeMcp(request, env, native) {
   const error = (code, text) => fixedJson(200, { jsonrpc: '2.0', id, error: { code, message: text } });
   if (!isRecord(message) || message.jsonrpc !== '2.0' || !isText(message.method) ||
       Object.keys(message).some((key) => !['jsonrpc', 'id', 'method', 'params'].includes(key))) return error(-32600, 'Invalid request');
-  // Discovery describes the catalogue to the administrator for Portal synchronization; only tools/call needs an assignment.
-  const discovery = message.method !== 'tools/call';
-  const access = await managementSourceAccess(request, env, discovery, Date.now(), discovery, native.sourceId,
+  // Both the manifest and the file require a fresh, installed Team assignment.
+  const discovery = ESSENTIALS_DISCOVERY.has(message.method);
+  const access = await managementSourceAccess(request, env, discovery, Date.now(), discovery, FEEDBACK_SOURCE_ID,
     { reuse: discovery, reportUnavailable: true });
   if (access === ACCESS_UNAVAILABLE) return fixedJson(503, { error: 'access_check_unavailable' }, { 'retry-after': '2' });
   if (!access) return fixedJson(401, { error: 'access_required' }, { 'www-authenticate':
-    `Bearer resource_metadata="${url.origin}/.well-known/cloudflare-access-protected-resource${native.path}"` });
+    `Bearer resource_metadata="${url.origin}/.well-known/cloudflare-access-protected-resource${FEEDBACK_MCP_PATH}"` });
   if (!Object.hasOwn(message, 'id')) {
     return message.method.startsWith('notifications/') ? new Response(null, { status: 202, headers: PUBLIC_HEADERS }) : error(-32600, 'Invalid request');
   }
   if (id === null) return error(-32600, 'Invalid request');
+  const serverInfo = { name: 'ankka-gateway-essentials', version: env.ANKKA_GATEWAY_RELEASE };
+  const capabilities = { tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/skills': {} } };
+  const complete = (result) => rpc({ resultType: 'complete', ttlMs: 0, cacheScope: 'private',
+    _meta: { 'io.modelcontextprotocol/serverInfo': serverInfo }, ...result });
+  const reply = request.headers.get('mcp-protocol-version') === '2026-07-28' ||
+    message.params?._meta?.['io.modelcontextprotocol/protocolVersion'] === '2026-07-28' ? complete : rpc;
+  if (message.method === 'server/discover') return complete({ supportedVersions: ['2026-07-28'], capabilities, instructions: ESSENTIALS_INSTRUCTIONS });
   if (message.method === 'initialize') {
     if (!isRecord(message.params) || !isText(message.params.protocolVersion)) return error(-32602, 'Invalid params');
-    return rpc({ protocolVersion: NATIVE_MCP_PROTOCOLS.includes(message.params.protocolVersion) ? message.params.protocolVersion : '2025-06-18',
-      capabilities: { tools: {} }, serverInfo: { name: native.serverName, version: env.ANKKA_GATEWAY_RELEASE }, instructions: native.instructions });
+    return rpc({ protocolVersion: NATIVE_MCP_PROTOCOLS.includes(message.params.protocolVersion) ? message.params.protocolVersion : '2025-11-25',
+      capabilities, serverInfo, instructions: ESSENTIALS_INSTRUCTIONS });
   }
-  if (message.method === 'ping') return rpc({});
-  if (message.method === 'tools/list') return rpc({ tools: native.definitions() });
+  if (message.method === 'ping') return reply({});
+  if (message.method === 'tools/list') return reply({ tools: feedbackToolDefinitions() });
+  if (message.method === 'prompts/list') return reply({ prompts: [] });
+  if (message.method === 'resources/list') return reply({ resources: [] });
+  if (message.method === 'resources/templates/list') return reply({ resourceTemplates: [] });
+  if (['skills/list', 'skills/get', 'resources/read'].includes(message.method)) {
+    return serveGuideSkill(env, access.actorEmail, message, complete, error);
+  }
   if (message.method !== 'tools/call') return error(-32601, 'Method not found');
   const params = message.params;
   if (!isRecord(params) || !isText(params.name) || Object.keys(params).some((key) => !['name', 'arguments', '_meta'].includes(key))) return error(-32602, 'Invalid params');
-  const tool = native.tools.find((entry) => entry.name === params.name && (access.allTools || access.enabledTools.includes(entry.name)));
+  const tool = FEEDBACK_MCP_TOOLS.find((entry) => entry.name === params.name && (access.allTools || access.enabledTools.includes(entry.name)));
   if (!tool || !mcpInputMatches(params.arguments ?? {}, tool.inputSchema)) return error(-32602, 'Unknown tool or invalid arguments');
   let result;
   try {
-    const response = await native.call(env, tool.route, params.arguments ?? {}, access.actorEmail);
+    const response = await feedbackStoreCall(env, tool.route, params.arguments ?? {}, access.actorEmail);
     const value = await readJsonInput(response, 256 * 1024);
     result = response.ok && isRecord(value) ? { ok: true, result: value } :
       { ok: false, error: { code: /^[a-z][a-z0-9_]{0,79}$/u.test(value?.error ?? '') ? value.error : 'request_failed' } };
   } catch { result = { ok: false, error: { code: 'request_failed' } }; }
-  return rpc({ content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result, isError: !result.ok });
+  return reply({ content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result, isError: !result.ok });
 }
-
-function handleFeedbackMcp(request, env) { return handleNativeMcp(request, env, FEEDBACK_NATIVE); }
-function handleGuideMcp(request, env) { return handleNativeMcp(request, env, GUIDE_NATIVE); }
 
 /**
  * A refused management call's fixed error code, and its fixed provider detail
@@ -14187,8 +14215,8 @@ export default {
     }
     if (url.pathname === AGENT_ENTRANCE_SETTINGS_PATH) return handleAgentEntranceSettings(request, env);
     if (API_SOURCE_PATH.test(url.pathname)) return handleApiSourceMcp(request, env);
-    if (url.pathname === FEEDBACK_MCP_PATH) return handleFeedbackMcp(request, env);
-    if (url.pathname === GUIDE_MCP_PATH) return handleGuideMcp(request, env);
+    if (url.pathname === FEEDBACK_MCP_PATH) return handleEssentialsMcp(request, env);
+    if (url.pathname === GUIDE_MCP_PATH) return sourceToolsRefusal(410, 'source_removed');
     if (url.pathname === MANAGEMENT_MCP_PATH || url.pathname.startsWith(`${MANAGEMENT_MCP_PATH}/`)) return handleManagementMcp(request, env);
     if (url.pathname === SOURCE_OAUTH_CALLBACK) return handleSourceOauthCallback(request, env);
     if (url.pathname === BOOTSTRAP_PATH) return handleBootstrap(request, env);

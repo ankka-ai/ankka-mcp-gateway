@@ -147,42 +147,38 @@ describe('connector installation recovery', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Add Gateway Management' })).not.toBeInTheDocument())
   })
 
-  it('adds Gateway Feedback through normal discovery and connector draft APIs', async () => {
+  it('adds Gateway Essentials through normal discovery and connector draft APIs', async () => {
     const user = userEvent.setup()
     const api = actionApi({ schemaVersion: 1, actions: [], blockingAction: null })
     api.getSources = vi.fn(async () => sources)
     api.discoverSource = vi.fn().mockResolvedValue({ schemaVersion: 1, url: `${window.location.origin}/api/feedback/mcp`,
       authMode: 'oauth', tools: [{ name: 'submit_gateway_feedback' }, { name: 'list_gateway_feedback' }] })
     api.saveSourceDraft = vi.fn().mockResolvedValue({ ...sources, revision: 5, sources: [{
-      ...draft, id: 'source-666565646261636b', label: 'Gateway Feedback', onBehalfOfUser: true,
+      ...draft, id: 'source-666565646261636b', label: 'Gateway Essentials', onBehalfOfUser: true,
     }] })
     render(<GatewayProvider api={api}><SourcesPage /></GatewayProvider>)
-    await user.click(await screen.findByRole('button', { name: 'Add Gateway Feedback' }))
+    const add = await screen.findByRole('button', { name: 'Add Gateway Essentials' })
+    expect(screen.queryByRole('button', { name: /Add Start here/i })).not.toBeInTheDocument()
+    await user.click(add)
     await waitFor(() => expect(api.saveSourceDraft).toHaveBeenCalledExactlyOnceWith(4, {
-      label: 'Gateway Feedback', url: `${window.location.origin}/api/feedback/mcp`, authMode: 'oauth',
+      label: 'Gateway Essentials', url: `${window.location.origin}/api/feedback/mcp`, authMode: 'oauth',
       enabledTools: ['list_gateway_feedback', 'submit_gateway_feedback'],
     }))
     expect(api.discoverSource).toHaveBeenCalledExactlyOnceWith(`${window.location.origin}/api/feedback/mcp`)
     expect(api.prepareSourceAction).not.toHaveBeenCalled()
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Add Gateway Feedback' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Add Gateway Essentials' })).not.toBeInTheDocument())
   })
 
-  it('adds Start here through normal discovery and connector draft APIs', async () => {
-    const user = userEvent.setup()
+  it('recognises an existing Feedback installation as Gateway Essentials', async () => {
     const api = actionApi({ schemaVersion: 1, actions: [], blockingAction: null })
-    api.getSources = vi.fn(async () => sources)
-    api.discoverSource = vi.fn().mockResolvedValue({ schemaVersion: 1, url: `${window.location.origin}/api/guide/mcp`,
-      authMode: 'oauth', tools: [{ name: 'get_source_map' }] })
-    api.saveSourceDraft = vi.fn().mockResolvedValue({ ...sources, revision: 5, sources: [{
-      ...draft, id: 'source-67756964656d6170', label: 'Start here', onBehalfOfUser: true,
-    }] })
+    api.getSources = vi.fn(async () => ({ ...sources, sources: [{
+      ...draft, id: 'source-666565646261636b', label: 'Gateway Feedback', status: 'installed' as const,
+      url: `${window.location.origin}/api/feedback/mcp`, authMode: 'oauth' as const, onBehalfOfUser: true,
+    }] }))
     render(<GatewayProvider api={api}><SourcesPage /></GatewayProvider>)
-    await user.click(await screen.findByRole('button', { name: 'Add Start here' }))
-    await waitFor(() => expect(api.saveSourceDraft).toHaveBeenCalledExactlyOnceWith(4, {
-      label: 'Start here', url: `${window.location.origin}/api/guide/mcp`, authMode: 'oauth', enabledTools: ['get_source_map'],
-    }))
-    expect(api.discoverSource).toHaveBeenCalledExactlyOnceWith(`${window.location.origin}/api/guide/mcp`)
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Add Start here' })).not.toBeInTheDocument())
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Gateway Feedback' }))
+    expect(screen.queryByRole('button', { name: 'Add Gateway Essentials' })).not.toBeInTheDocument()
+    expect(screen.getByText(/Start Here skill/u)).toBeInTheDocument()
   })
 
   it('removes a failed BigQuery setup and its status card without starting another authorization', async () => {

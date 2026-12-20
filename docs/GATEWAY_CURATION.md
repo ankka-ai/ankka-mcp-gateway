@@ -5,27 +5,17 @@ well only when the model opens the right source first and keeps the numbers
 from different sources apart. This page is the practice that gets a gateway
 there and keeps it there. It is generic; the examples are synthetic.
 
-The practice has two channels, and the main decision is what goes into which.
+## Source selection and team knowledge
 
-## Two channels
+Name each source clearly and keep tool descriptions specific to the operation.
+Use [Gateway Essentials](GATEWAY_FEEDBACK.md) to collect feedback and publish
+the [Start Here skill](GATEWAY_START_HERE.md) through the Portal. It gives
+clients that support Skills over MCP a short guide to choosing sources before
+an investigation.
 
-**The gateway** carries what the model sees while it discovers tools: source
-names with a Company prefix, tool names and aliases, tool descriptions,
-allowlists, and the built-in [feedback source](GATEWAY_FEEDBACK.md). Everything
-here is short, per tool or per source, and replaced whole when edited.
-
-**A knowledge source your team controls**, such as a wiki or documentation
-server, carries the map of which source owns which facts, the method for a
-question that spans several sources, and the team's vocabulary. Connect it to
-the client directly rather than through the gateway when you can: its tools
-then stay plain tools outside Code Mode, its server instructions reach the
-model at session start, and it can serve skills through the
-[Skills over MCP extension](https://modelcontextprotocol.io/extensions/skills/overview)
-as soon as a client supports that. The gateway's role is to point at it.
-
-Without such a source, the built-in [Start here source](GATEWAY_START_HERE.md)
-holds the map as a tool result. With one, Start here is unnecessary; the
-knowledge source's own instructions carry the "use together" rule.
+Keep longer methods, definitions and examples in a wiki or documentation
+server that your team controls. Point to those pages from the skill so your
+team maintains each explanation in one place.
 
 ## What goes where
 
@@ -33,11 +23,11 @@ knowledge source's own instructions carry the "use together" rule.
 | --- | --- | --- |
 | Which company a source serves | Gateway: Company on every source | It is in the server name the model sees before any search. |
 | What a tool does, its arguments, its limits | The upstream source | Schemas and descriptions belong to the implementation. |
-| Which source owns which facts, joins, freshness, caveats | Knowledge source: one map page | One text to maintain instead of a copy per tool. |
+| Which source owns which facts, joins, freshness, caveats | Start Here skill | One text to maintain instead of a copy per tool. |
 | How to work a cross-source question | Knowledge source: one method page | Stable across sources; the model loads it on demand. |
 | Team vocabulary (campaign names, periods, segments) | Knowledge source: one page | Words the questions use and no API knows. |
 | A pointer from a tool to the map | Gateway: one sentence on a source's entry tools | Enough to route; never ownership paragraphs in descriptions. |
-| What misled a session | Gateway feedback source | Reports reach the operator with source and tool attached. |
+| What misled a session | Gateway Essentials | Reports reach the operator with source and tool attached. |
 
 ## The pass
 
@@ -51,10 +41,9 @@ few times a year regardless.
    Team assignment; a tool family nobody uses leaves the allowlist. Keep the
    rest, including write tools: the model's selection problem is solved with
    context, not subtraction, and allowlists are not a permission boundary.
-3. **Write the map once.** For every source: owns, not here, entry tools,
-   rules, joins, freshness. Record which numbers are measured by your own
-   systems, which a platform attributes to itself, and which describe
-   behaviour; most wrong answers mix those three.
+3. **Write the map once.** Use `set_gateway_guide` to describe what each
+   source covers, its limitations, entry tools, joins and freshness. Distinguish
+   your own measurements from platform attribution and behavioural data.
 4. **Set Company on every source** and reconnect a client to confirm the
    prefix appears in the connected-server list.
 5. **Add the pointer.** On each third-party source's two or three entry tools,

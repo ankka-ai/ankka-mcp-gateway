@@ -50,7 +50,7 @@ support per-user OAuth with upstream servers.
 | Connector | For agents |
 | --- | --- |
 | Public, operator-connected OAuth, or Access service-token connector | Available |
-| Connector with individual sign-in, including the gateway's Feedback, Start here and API sources | Not available: each person signs in for themselves |
+| Connector with individual sign-in, including Gateway Essentials and API sources | Not available: each person signs in for themselves |
 | Gateway Management | Never available |
 | This dashboard | Never reachable: it is not a Portal connector |
 

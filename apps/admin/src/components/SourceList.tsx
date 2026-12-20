@@ -3,15 +3,15 @@ import { DisclosureTrigger } from './Disclosure'
 import { SourceIcon } from './SourceIcon'
 import { InstalledSourceName, InstalledSourceToolsEditor, type InstalledSourceToolsProps } from './InstalledSourceTools'
 import { SourceRemoval } from './SourceRemoval'
-import { GatewayApiError } from '../api'
+import { ESSENTIALS_SOURCE_ID, GatewayApiError, RETIRED_GUIDE_ID } from '../api'
 import { ConnectionDetails, ConnectionStatus, useSourceConnections } from './SourceConnection'
 import { ServiceTokenSwitchPanel } from './ServiceToken'
 import { MagnifyingGlass } from '@phosphor-icons/react'
 import { Fragment, type ReactNode, useId, useState } from 'react'
 import type { ManagedSource, ServiceTokenSwitch, ServiceTokenSwitchOperation, SourceConnection } from '../api'
 
-// Gateway-hosted sources (agent-authored API sources and the feedback source) sign each person in individually.
-const gatewayHostedSource = (id: string) => id === 'source-666565646261636b' || id === 'source-67756964656d6170' || /^source-a9[a-f0-9]{14}$/u.test(id)
+// Gateway-hosted sources (agent-authored API sources and Gateway Essentials) sign each person in individually.
+const gatewayHostedSource = (id: string) => id === ESSENTIALS_SOURCE_ID || id === RETIRED_GUIDE_ID || /^source-a9[a-f0-9]{14}$/u.test(id)
 
 const filters = [
   { value: 'all', label: 'All' },
@@ -123,6 +123,7 @@ export function SourceList({ sources, connectionRevision, onCheckConnection, ins
         </thead>
         <tbody>
           {visibleSources.map((source) => {
+            const retiredGuide = source.id === RETIRED_GUIDE_ID
             const installation = installationDetails?.(source.id)
             const missing = connections[source.id]?.reason === 'source_missing'
             const isExpanded = expanded === source.id || pendingRemovalSourceId === source.id || tokenSwitch?.sourceId === source.id
@@ -155,7 +156,7 @@ export function SourceList({ sources, connectionRevision, onCheckConnection, ins
                       : source.authMode === 'access_service_token' ? 'Service token' : 'Public'}
                   </td>
                   <td className="px-3 py-3">
-                    {pendingRemovalSourceId === source.id ? <span className="text-warning-strong">Removal started</span> : source.status === 'installed' ? (
+                    {pendingRemovalSourceId === source.id ? <span className="text-warning-strong">Removal started</span> : retiredGuide ? <span>Retired</span> : source.status === 'installed' ? (
                       <ConnectionStatus result={connections[source.id]} label={source.label} disabled={isBusy || sourceToolsDisabled}
                         onReconnect={!missing && source.authMode === 'oauth' && !source.onBehalfOfUser && onReconnect
                           ? () => { const result = connections[source.id]; onReconnect(source.id, result && 'reconnectUrl' in result ? result.reconnectUrl : undefined) } : undefined} />
@@ -189,28 +190,31 @@ export function SourceList({ sources, connectionRevision, onCheckConnection, ins
                   <tr id={sourceDetailsId} className="border-b border-kumo-line/70 bg-kumo-tint/40">
                     <td colSpan={3} className="px-5 py-5 sm:pl-14">
                       <p className="text-xs text-kumo-subtle">{connection}</p>
-                      {source.status === 'installed' ? <ConnectionDetails result={connections[source.id]} gatewayToken={managementSource} /> : null}
+                      {!retiredGuide && source.status === 'installed' ? <ConnectionDetails result={connections[source.id]} gatewayToken={managementSource} /> : null}
                       {!missing && source.id === 'source-616e6b6b616d6370' && source.status === 'installed' && source.onBehalfOfUser && onShareManagement ? <div className="mt-3">
                         <p className="text-sm text-kumo-subtle">Use one operator connection for your team. Team assignments and selected tools stay the same.</p>
                         <Button variant="secondary" className="mt-2" disabled={isBusy || sourceToolsDisabled || sharing} loading={sharing} onClick={() => void shareManagement()}>Use shared connection</Button>
                         {shareError ? <p role="alert" className="mt-2 text-sm text-danger">{shareError}</p> : null}
                       </div> : null}
                       <code className="mt-2 block select-all break-all text-xs text-kumo-default">{source.url}</code>
-                      <p className="mt-4 text-xs font-medium text-kumo-subtle">{source.allTools ? 'All tools, including future additions' : source.enabledTools.length === 0
-                        // Only a sign-in source can be saved without tools: its real list exists once it is connected.
-                        ? 'No tools chosen yet. Nothing is enabled; you choose from the connector’s real list after connecting it.'
-                        : `${source.enabledTools.length} tool${source.enabledTools.length === 1 ? '' : 's'}`}</p>
-                      <div className="mt-2 flex max-h-52 flex-wrap gap-2 overflow-y-auto pr-1" role="region" aria-label={`${source.label} allowed tools`} tabIndex={0}>
-                        {!source.allTools && source.enabledTools.map((tool) => <code key={tool} className="tool-chip break-all">{tool}</code>)}
-                      </div>
+                      {source.id === ESSENTIALS_SOURCE_ID ? <p className="mt-3 text-sm text-kumo-subtle">Gateway Essentials includes the Start Here skill for everyone assigned to this connector. Edit the source map with set_gateway_guide on Gateway Management.</p> : null}
+                      {retiredGuide ? <p className="mt-3 text-sm text-kumo-subtle">Start Here is now a skill in Gateway Essentials. Verify that your team can read the skill there before removing this connector. Your source map stays saved.</p> : <>
+                        <p className="mt-4 text-xs font-medium text-kumo-subtle">{source.allTools ? 'All tools, including future additions' : source.enabledTools.length === 0
+                          // Only a sign-in source can be saved without tools: its real list exists once it is connected.
+                          ? 'No tools chosen yet. Nothing is enabled; you choose from the connector’s real list after connecting it.'
+                          : `${source.enabledTools.length} tool${source.enabledTools.length === 1 ? '' : 's'}`}</p>
+                        <div className="mt-2 flex max-h-52 flex-wrap gap-2 overflow-y-auto pr-1" role="region" aria-label={`${source.label} allowed tools`} tabIndex={0}>
+                          {!source.allTools && source.enabledTools.map((tool) => <code key={tool} className="tool-chip break-all">{tool}</code>)}
+                        </div>
+                      </>}
                       {source.status === 'draft' && canRemove?.(source.id) && onRemoveDraft ? (
                         <Button variant="secondary-destructive" className="pressable mt-4" disabled={isBusy || removeDisabled}
                           onClick={() => onRemoveDraft(source.id)}>Remove connector</Button>
                       ) : null}
-                      {source.status === 'installed' && !missing && onRenameSource ? (
+                      {!retiredGuide && source.status === 'installed' && !missing && onRenameSource ? (
                         <InstalledSourceName source={source} disabled={isBusy || sourceToolsDisabled} onRename={onRenameSource} />
                       ) : null}
-                      {source.status === 'installed' && !missing && onLoadSourceTools && onSaveSourceTools ? (
+                      {!retiredGuide && source.status === 'installed' && !missing && onLoadSourceTools && onSaveSourceTools ? (
                         <InstalledSourceToolsEditor
                           source={source}
                           disabled={isBusy || sourceToolsDisabled}

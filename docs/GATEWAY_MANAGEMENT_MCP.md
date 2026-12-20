@@ -36,9 +36,9 @@ badge for one installed source and returns the same fixed state, such as
 say whether a connection works now; this check does. A person still renews an
 expired sign-in in the dashboard.
 `list_gateway_feedback` and `resolve_gateway_feedback` read and triage the reports
-that sessions file through the built-in [feedback source](GATEWAY_FEEDBACK.md).
-`get_gateway_guide` and `set_gateway_guide` read and replace the source map the
-built-in [Start here source](GATEWAY_START_HERE.md) returns.
+that sessions file through [Gateway Essentials](GATEWAY_FEEDBACK.md).
+`get_gateway_guide` and `set_gateway_guide` read and replace the body of
+its [Start Here skill](GATEWAY_START_HERE.md).
 `get_connect_examples` and `set_connect_examples` read and replace the example
 questions on the [team connect pages](TEAM_CONNECT_PAGES.md), with the same
 revision and installed-source checks as the dashboard editor. The read also

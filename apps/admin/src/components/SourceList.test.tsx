@@ -22,6 +22,19 @@ describe('SourceList', () => {
     vi.useRealTimers()
   })
 
+  it('keeps the retired guide removable without offering to install it or edit its tools', async () => {
+    const user = userEvent.setup()
+    const source = { ...sources[0], id: 'source-67756964656d6170', label: 'Start here', onBehalfOfUser: true, enabledTools: ['get_source_map'] }
+    render(<SourceList sources={[source]} installationEnabled isBusy={false} onAuthorize={vi.fn()} onLoadSourceTools={vi.fn()}
+      onSaveSourceTools={vi.fn()} removalEnabled removalCredentialConfigured onRemove={vi.fn()} onRefresh={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: 'Start here' }))
+    expect(screen.getByText('Retired')).toBeInTheDocument()
+    expect(screen.getByText(/Verify that your team can read the skill/u)).toBeInTheDocument()
+    expect(screen.queryByText('get_source_map')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit tools' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Remove connector/i })).toBeInTheDocument()
+  })
+
   it('offers a recoverable shared-connection switch only for legacy Gateway Management', async () => {
     const user = userEvent.setup()
     const source = { ...sources[0], id: 'source-616e6b6b616d6370', label: 'Gateway Management', onBehalfOfUser: true }

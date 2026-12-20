@@ -1,29 +1,27 @@
-# Gateway feedback
+# Gateway Essentials feedback
 
 The people who notice a bad tool description, a missing capability or stale
 data are usually in an LLM session at the time. Gateway feedback lets that
 session file the report where the people who can fix it will read it, in a
 fixed shape, without leaving the conversation.
 
-The feedback source is built into the gateway release and installed like any
-other connector. Reports stay in your Cloudflare account. Nothing is sent to
-Ankka.
+Gateway Essentials brings feedback and the [Start Here skill](GATEWAY_START_HERE.md)
+to the same signed-in users. The source map and reports stay in your Cloudflare account.
 
 ## Add the source
 
-1. In **Sources**, choose **Add Gateway Feedback**. It saves a draft for the
+1. In **Sources**, choose **Add Gateway Essentials**. It saves a draft for the
    gateway's own `/api/feedback/mcp` endpoint with both tools below selected.
    Agents can do the same with `save_mcp_source_draft` and that URL.
 2. Install the draft. Each person signs in with their own gateway identity, the
    same as for an agent-authored API source, so every report records who filed it.
-3. Assign the source in **Team** to everyone who should be able to report and
-   read feedback. A source owner's coding agent needs the same assignment to
-   pull its own reports.
+3. Assign the source in **Team**. Everyone assigned can read the Start Here
+   skill. Select the feedback tools your team should use in **Edit tools**.
 
 The source shows in the Portal's connected-server list under your Company
 name, so an agent in Code Mode can find it before its first search.
 
-## Tools on the feedback source
+## Feedback tools
 
 `submit_gateway_feedback` takes one required field, `message`: what the agent
 or person was trying to do, what was tried and where it went wrong, up to
@@ -67,7 +65,7 @@ The store holds at most 200 reports and 512 KiB. When a new report would cross
 either bound, the oldest resolved reports are dropped first. Open reports are
 never dropped; the submission is refused with `feedback_capacity_exceeded`
 until an operator resolves some. Each field is length-bounded and checked
-against the tool schema again when stored. Removing the feedback source stops
+against the tool schema again when stored. Removing Gateway Essentials stops
 submissions but keeps stored reports readable through Gateway Management.
 
 ## What reports are

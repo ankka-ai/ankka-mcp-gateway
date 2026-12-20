@@ -184,13 +184,16 @@ Every provider write is preceded by an intent record. A successful result
 requires fresh read-back of the expected resource shape. Unknown outcomes
 remain pending and are not replayed blindly.
 
-Sources the gateway serves itself (Gateway Management, Gateway Feedback, Start
-here and agent-authored API sources) check each request's Access assertion
-against the source's own Access application and its Team policy, read live
-from Cloudflare. A tool call always reads them live. A discovery request
-(`initialize`, a notification, `ping` or `tools/list`) may reuse what was
-verified in the last 60 seconds, as long as the saved sources, ownership,
-actions and Team state are unchanged. Discovery returns only the tool catalogue.
+Gateway Management, Gateway Essentials and agent-authored API sources verify
+each Access assertion against the source's Access application and Team policy.
+Tool calls, skill manifests and resource reads check access live. Gateway
+Essentials serves the same guide to everyone assigned the connector. Feedback
+tool allowlists still govern feedback operations separately.
+
+Setup and catalogue requests such as `initialize`, `server/discover` and
+`tools/list` can reuse access verified in the last 60 seconds while saved
+sources, ownership, actions and Team state remain unchanged. These requests
+never return the guide body or its manifest.
 So a change made through the gateway applies at once, and a change made only in
 Cloudflare reaches discovery within a minute. The assertion itself is verified
 on every request. If Cloudflare cannot be read, the source answers `503

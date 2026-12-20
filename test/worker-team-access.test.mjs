@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import test from 'node:test';
 import { managedSourceHash, parseSourceSave, safeManagementSources } from '../payload/worker/index.js';
@@ -5680,7 +5680,7 @@ test('built-in API sources install, isolate data access, update Team policies an
   assert.deepEqual((await gateway.view()).teams, [{ ...stock, sourceIds: [] }]);
 }));
 
-test('the built-in feedback source installs, records reports under the reporter identity, and operators resolve them', () => fixture(async (gateway) => {
+async function installEssentials(gateway, enabled = ['list_gateway_feedback', 'submit_gateway_feedback']) {
   const endpoint = `${MANAGEMENT_ORIGIN}/api/feedback/mcp`;
   const FEEDBACK_ID = 'source-666565646261636b';
   const discovery = await (await gateway.api('/api/sources/discover', { method: 'POST', body: { url: endpoint } })).json();
@@ -5688,11 +5688,11 @@ test('the built-in feedback source installs, records reports under the reporter 
   assert.equal(discovery.authentication, 'oauth');
   const current = await (await gateway.api('/api/sources')).json();
   const save = (revision, enabledTools) => gateway.api('/api/sources', { method: 'PUT', body: {
-    schemaVersion: 1, revision, source: { label: 'Gateway Feedback', url: endpoint, authMode: 'oauth', enabledTools },
+    schemaVersion: 1, revision, source: { label: 'Gateway Essentials', url: endpoint, authMode: 'oauth', enabledTools },
   } });
   // Only the gateway's own feedback tools can be selected.
   assert.equal((await save(current.revision, ['delete_everything'])).status, 400);
-  const savedResponse = await save(current.revision, ['list_gateway_feedback', 'submit_gateway_feedback']);
+  const savedResponse = await save(current.revision, enabled);
   assert.equal(savedResponse.status, 200, await savedResponse.clone().text());
   const saved = await savedResponse.json();
   const source = saved.sources.find((item) => item.url === endpoint);
@@ -5720,19 +5720,27 @@ test('the built-in feedback source installs, records reports under the reporter 
   // The draft catalogue is readable by the administrator for Portal synchronization; nobody can submit yet.
   assert.equal((await rpc('tools/list', {}, ADMIN)).status, 200);
   assert.equal((await call('submit_gateway_feedback', { message: 'early' }, ADMIN)).status, 401);
+  assert.equal((await rpc('skills/list', {}, ADMIN)).status, 401);
+  assert.equal((await rpc('resources/read', { uri: 'skill://start-here/SKILL.md' }, ADMIN)).status, 401);
   const resumed = await gateway.api(`/api/source-actions/${action.actionId}/renew`, { method: 'POST', body: {
     schemaVersion: 1, revision: saved.revision, sourceId: source.id,
   } });
   assert.equal(resumed.status, 200, await resumed.clone().text());
   assert.equal((await call('submit_gateway_feedback', { message: 'unassigned' })).status, 401);
+  assert.equal((await rpc('skills/get', { uri: 'skill://start-here/SKILL.md' })).status, 401);
   const team = await gateway.view();
   const assigned = await gateway.api('/api/team-actions', { method: 'POST', body: {
     schemaVersion: 1, expectedRevision: team.revision, members: team.members.map((member) => ({ ...member,
       sourceIds: member.email === MEMBER ? [...member.sourceIds, source.id].sort() : member.sourceIds })),
   } });
   assert.equal(assigned.status, 200, await assigned.clone().text());
+  return { current, source, native, rpc, call, result };
+}
+
+test('Gateway Essentials records reports under the reporter identity and operators resolve them', () => fixture(async (gateway) => {
+  const { current, source, native, rpc, call, result } = await installEssentials(gateway);
   const initialized = await rpc('initialize', { protocolVersion: '2025-06-18' });
-  assert.equal(initialized.body.result.serverInfo.name, 'ankka-gateway-feedback');
+  assert.equal(initialized.body.result.serverInfo.name, 'ankka-gateway-essentials');
   assert.match(initialized.body.result.instructions, /submit_gateway_feedback/u);
 
   // A client's discovery requests reuse an access context verified within the last
@@ -5832,85 +5840,98 @@ test('the built-in feedback source installs, records reports under the reporter 
   assert.equal(result(await managementRpc(gateway, 'tools/call', { name: 'list_gateway_feedback', arguments: { status: 'all' } })).result.total, 200);
 }));
 
-test('the built-in Start here source serves the generated map until operators write one, and the written map reaches assigned sessions', () => fixture(async (gateway) => {
-  const endpoint = `${MANAGEMENT_ORIGIN}/api/guide/mcp`;
-  const GUIDE_ID = 'source-67756964656d6170';
-  const discovery = await (await gateway.api('/api/sources/discover', { method: 'POST', body: { url: endpoint } })).json();
-  assert.deepEqual(discovery.tools.map((tool) => tool.name), ['get_source_map']);
-  const current = await (await gateway.api('/api/sources')).json();
-  const save = (revision, enabledTools) => gateway.api('/api/sources', { method: 'PUT', body: {
-    schemaVersion: 1, revision, source: { label: 'Start here', url: endpoint, authMode: 'oauth', enabledTools, company: 'Company B' },
-  } });
-  assert.equal((await save(current.revision, ['submit_gateway_feedback'])).status, 400);
-  const savedResponse = await save(current.revision, ['get_source_map']);
-  assert.equal(savedResponse.status, 200, await savedResponse.clone().text());
-  const saved = await savedResponse.json();
-  const source = saved.sources.find((item) => item.url === endpoint);
-  assert.equal(source.id, GUIDE_ID);
-  assert.equal(source.onBehalfOfUser, true);
-  const started = await gateway.api('/api/source-actions', { method: 'POST', body: { schemaVersion: 1, revision: saved.revision, sourceId: source.id } });
-  assert.equal(started.status, 409, await started.clone().text());
-  const action = (await (await gateway.api('/api/source-actions')).json()).actions.find((entry) => entry.sourceId === source.id);
-  const server = [...gateway.provider.state.servers.values()].find((entry) => entry.hostname === endpoint);
-  assert.ok(server);
-  server.tools = [{ name: 'get_source_map' }]; server.status = 'ready'; server.authentication_status = 'authenticated';
-  const native = [...gateway.provider.state.apps.values()].find((entry) => entry.domain === 'manage.example.com/api/guide/mcp');
-  assert.ok(native);
-  native.aud = 'synthetic-guide-audience';
-  const rpc = async (method, params = {}, email = MEMBER, audience = native.aud) => {
-    const response = await worker.fetch(new Request(endpoint, { method: 'POST',
-      headers: await gateway.headers(email, audience), body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-    }), gateway.env);
-    return { status: response.status, body: await response.json() };
-  };
-  const call = async (args, email, audience) => rpc('tools/call', { name: 'get_source_map', arguments: args }, email, audience);
-  const result = (reply) => reply.body.result.structuredContent;
-  assert.equal((await rpc('tools/list', {}, ADMIN)).status, 200);
-  assert.equal((await call({}, ADMIN)).status, 401);
-  const resumed = await gateway.api(`/api/source-actions/${action.actionId}/renew`, { method: 'POST', body: { schemaVersion: 1, revision: saved.revision, sourceId: source.id } });
-  assert.equal(resumed.status, 200, await resumed.clone().text());
-  assert.equal((await call({})).status, 401);
-  const team = await gateway.view();
-  const assigned = await gateway.api('/api/team-actions', { method: 'POST', body: {
-    schemaVersion: 1, expectedRevision: team.revision, members: team.members.map((member) => ({ ...member,
-      sourceIds: member.email === MEMBER ? [...member.sourceIds, source.id].sort() : member.sourceIds })),
-  } });
-  assert.equal(assigned.status, 200, await assigned.clone().text());
-  const initialized = await rpc('initialize', { protocolVersion: '2025-06-18' });
-  assert.equal(initialized.body.result.serverInfo.name, 'ankka-gateway-guide');
-  assert.match(initialized.body.result.instructions, /get_source_map/u);
-
-  // Until an operator writes the map, the generated default lists the installed sources as the Portal names them.
-  const generated = await call({});
-  assert.equal(generated.body.result.isError, false, JSON.stringify(generated.body));
-  assert.equal(result(generated).result.authored, false);
-  assert.match(result(generated).result.text, /No source map has been written/u);
-  assert.match(result(generated).result.text, /Company B · Start here: 1 tools/u);
-  assert.equal((await call({ extra: true })).body.error.code, -32602);
+test('Gateway Essentials publishes the Start Here skill under the same assignment without granting extra tools', () => fixture(async (gateway) => {
+  const { source, native, rpc, call, result } = await installEssentials(gateway, ['list_gateway_feedback']);
+  const uri = 'skill://start-here/SKILL.md';
+  const read = (email, audience) => rpc('resources/read', { uri }, email, audience);
+  const initialized = await rpc('initialize', { protocolVersion: '2025-11-25' });
+  const capabilities = { tools: {}, resources: {}, extensions: { 'io.modelcontextprotocol/skills': {} } };
+  assert.deepEqual(initialized.body.result.capabilities, capabilities);
+  assert.match(initialized.body.result.instructions, /start-here skill/u);
+  const modern = (await rpc('server/discover')).body.result;
+  assert.deepEqual(modern.capabilities, capabilities);
+  assert.deepEqual(modern.supportedVersions, ['2026-07-28']);
+  assert.equal(modern._meta['io.modelcontextprotocol/serverInfo'].name, 'ankka-gateway-essentials');
+  assert.deepEqual((await rpc('tools/list')).body.result.tools.map(tool => tool.name), ['submit_gateway_feedback', 'list_gateway_feedback']);
+  assert.equal((await call('get_source_map', {})).body.error.code, -32602);
+  assert.equal((await call('submit_gateway_feedback', { message: 'unselected' })).body.error.code, -32602);
+  assert.equal((await rpc('skills/list', { cursor: 'unknown' })).body.error.code, -32602);
+  for (const method of ['resources/read', 'skills/get']) {
+    assert.equal((await rpc(method, { uri: 'skill://start-here/../secret' })).body.error.code, -32602);
+  }
+  async function loadSkill() {
+    const listed = (await rpc('skills/list', { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } })).body.result;
+    const fetched = (await rpc('skills/get', { uri })).body.result;
+    const resource = (await read()).body.result;
+    for (const response of [listed, fetched, resource]) {
+      assert.equal(response.cacheScope, 'private');
+      assert.equal(response.ttlMs, 0);
+      assert.equal(response.resultType, 'complete');
+    }
+    const skill = fetched.skill;
+    assert.deepEqual(listed.skills, [skill]);
+    assert.equal(skill.uri, uri);
+    assert.equal(skill.frontmatter.name, 'start-here');
+    const [{ text }] = resource.contents;
+    assert.deepEqual(resource.contents, [{ uri, text, mimeType: 'text/markdown' }]);
+    assert.ok(text.startsWith(`---\nname: start-here\ndescription: ${JSON.stringify(skill.frontmatter.description)}\n---\n\n`));
+    const digest = 'sha256:' + createHash('sha256').update(text).digest('hex');
+    assert.deepEqual(skill.resources, [{ uri, size: Buffer.byteLength(text), digest }]);
+    return { text, digest };
+  }
+  const generated = await loadSkill();
+  assert.match(generated.text, /No source map has been written/u);
+  assert.match(generated.text, /Gateway Essentials: 1 tool\n/u);
 
   await installManagementSource(gateway, ['get_gateway_guide', 'set_gateway_guide']);
   assert.equal(result(await managementRpc(gateway, 'tools/call', { name: 'get_gateway_guide', arguments: {} })).result.authored, false);
-  const text = 'Orders and money: Postgres.\nSite behaviour: GA4.\n\tMethod: wiki page P-method.';
+  const text = 'Orders and money (€): Postgres.\nSite behaviour: GA4.\n\tMethod: wiki page P-method.';
   const written = await managementRpc(gateway, 'tools/call', { name: 'set_gateway_guide', arguments: { text } });
   assert.equal(written.body.result.isError, false, JSON.stringify(written.body));
   assert.equal(result(written).result.updatedBy, ADMIN);
   assert.equal((await managementRpc(gateway, 'tools/call', { name: 'set_gateway_guide', arguments: { text: '' } })).body.error.code, -32602);
   assert.equal((await managementRpc(gateway, 'tools/call', { name: 'set_gateway_guide', arguments: { text: 'x'.repeat(16_001) } })).body.error.code, -32602);
-  const read = result(await call({})).result;
-  assert.equal(read.authored, true);
-  assert.equal(read.text, text);
-  assert.equal(read.updatedBy, ADMIN);
-  assert.equal((await call({}, NEW_PERSON)).status, 401);
-  assert.equal((await call({}, MEMBER, MANAGEMENT_AUDIENCE)).status, 401);
+  const authored = await loadSkill();
+  assert.notEqual(authored.digest, generated.digest);
+  assert.ok(authored.text.endsWith(`\n\n${text}\n`));
+  assert.ok(!authored.text.includes(ADMIN));
+  assert.equal((await read(NEW_PERSON)).status, 401);
+  assert.equal((await read(MEMBER, MANAGEMENT_AUDIENCE)).status, 401);
+  assert.equal((await rpc('skills/list', {}, NEW_PERSON)).status, 401);
   assert.equal(gateway.managementStorage.snapshot('ankka-mcp-gateway/guide/v1').text, text);
+
+  // The client has a primed discovery context. Removing the assignment must take effect on the next read.
+  assert.equal((await rpc('server/discover')).status, 200);
+  const team = await gateway.view();
+  const revoked = await gateway.api('/api/team-actions', { method: 'POST', body: {
+    schemaVersion: 1, expectedRevision: team.revision, members: team.members.map((member) => ({ ...member,
+      sourceIds: member.sourceIds.filter(id => id !== source.id) })),
+  } });
+  assert.equal(revoked.status, 200, await revoked.clone().text());
+  assert.equal((await read()).status, 401);
+  assert.equal((await rpc('skills/list')).status, 401);
 
   const sources = await (await gateway.api('/api/sources')).json();
   const removed = await gateway.api(`/api/sources/${source.id}`, { method: 'DELETE', body: { schemaVersion: 1, revision: sources.revision } });
   assert.equal(removed.status, 200, await removed.clone().text());
   assert.equal(gateway.provider.state.apps.has(native.id), false);
-  assert.equal((await rpc('tools/list')).status, 401);
+  assert.equal((await read()).status, 401);
+  assert.equal((await rpc('skills/list')).status, 401);
   // The written map outlives the source so a reinstall starts from it.
   assert.equal(result(await managementRpc(gateway, 'tools/call', { name: 'get_gateway_guide', arguments: {} })).result.text, text);
+}));
+
+test('the retired guide cannot be discovered, installed or called separately', () => fixture(async (gateway) => {
+  const url = `${MANAGEMENT_ORIGIN}/api/guide/mcp`;
+  assert.equal((await gateway.api('/api/sources/discover', { method: 'POST', body: { url } })).status, 400);
+  const { revision } = await (await gateway.api('/api/sources')).json();
+  const response = await gateway.api('/api/sources', { method: 'PUT', body: {
+    schemaVersion: 1, revision, source: { label: 'Start here', url, authMode: 'oauth', enabledTools: ['get_source_map'] },
+  } });
+  assert.equal(response.status, 400);
+  assert.equal((await gateway.api('/api/guide/mcp', { method: 'POST', body: {
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_source_map', arguments: {} },
+  } })).status, 410);
 }));
 
 test('Gateway Management reads and replaces connect page examples with the same checks as the dashboard', () => fixture(async (gateway) => {

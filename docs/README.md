@@ -30,12 +30,10 @@ installed release; a document or fixture is not a compatibility certification.
 - [Team connect pages](TEAM_CONNECT_PAGES.md): one link per team that shows
   how to connect an assistant and example questions the team's connectors can
   answer; who can open it and how it is turned on and off.
-- [Gateway feedback](GATEWAY_FEEDBACK.md): let sessions report wrong
-  descriptions, missing capabilities or stale data about any connected source,
-  and triage the reports through Gateway Management.
-- [Start here](GATEWAY_START_HERE.md): one operator-written page every
-  session reads before it searches for tools, which source owns which facts
-  and where the method and vocabulary live.
+- [Gateway Essentials](GATEWAY_FEEDBACK.md) lets your team report incorrect
+  descriptions, missing capabilities and stale data.
+- The [Start Here skill](GATEWAY_START_HERE.md) in Gateway Essentials helps
+  your team choose sources and find definitions.
 - [Curating a gateway](GATEWAY_CURATION.md): the pass that makes a model
   open the right source first on a large gateway, what belongs in the gateway
   versus a knowledge source, and how to verify routing.

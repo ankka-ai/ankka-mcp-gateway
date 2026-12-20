@@ -6,8 +6,8 @@ coverage short and visible before discovery; load detailed definitions and
 workflows when needed.
 
 The LLM client decides what enters the model's context. A dashboard field is not
-proof that the model receives it. Support below describes repository code and
-provider documentation as of 2026-10-11, not every installed release or client.
+proof that the model receives it. The choices below describe the current
+repository. Check your installed release and client before relying on them.
 For the order of work that puts each piece in place, see
 [Curating a gateway](GATEWAY_CURATION.md).
 Company examples are synthetic.
@@ -20,9 +20,9 @@ Company examples are synthetic.
 | **Connected MCP name** | Your gateway operator supplies a source `label` and optional `company`. Ankka combines them in Cloudflare's display name, separately from its stable ID. | **Company B · Google Search Console**. Verify whether initial Code Mode descriptions include these names in each supported client. |
 | **Tool name** | The upstream supplies the original name. Cloudflare supports aliases; Ankka's installed-tool editor supports them. | Make an operation recognisable, such as `search_performance_by_page`. Aliases change exposed names; original names remain the allowlist keys. |
 | **Tool description** | The upstream supplies a description. Your gateway operator can override it in the same editor. | Explain when to use the tool, company/property scope, returned data and limitations. Example: organic clicks and impressions, with no sales attribution. |
-| **Gateway description and instructions** | Cloudflare's portal description and MCP server instructions are distinct, and neither is proven to reach the model through the Portal. A knowledge source your team controls and connects to the client directly delivers its own instructions; without one, the built-in [Start here source](GATEWAY_START_HERE.md) delivers an operator-written source map as a tool result. | Companies and services available before discovery: which source owns which facts, and where the method and vocabulary live. In Code Mode the source's name in the connected-server list is what the model sees before its first search. |
+| **Gateway description and instructions** | The Portal description, server instructions and a skill are separate. A client can receive a different subset of each. Gateway Essentials publishes the [Start Here skill](GATEWAY_START_HERE.md) through the Portal. | Use the skill to explain which sources own which facts and where the team keeps its methods and vocabulary. |
 | **Code Mode snippets or recipes** | Cloudflare's durable Code Mode SDK supports snippets, separately from managed MCP Portals. Ankka has no general saved-query library. | Reuse tested SQL or JavaScript, with explicit company, dates and other parameters. |
-| **Skill files** | Your team can install a skill pack in a supporting client. The [Skills over MCP extension](https://modelcontextprotocol.io/extensions/skills/overview) lets an MCP server serve skills; as of 2026-10-11 the official client matrix lists no Claude client for it and Portals do not forward it, so serve skills from a directly connected knowledge source when a client supports them. | Teach a multi-step process, such as investigating an organic-traffic decline. An MCP connection alone does not universally install or activate skills. |
+| **Skill files** | [Cloudflare MCP Portals](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/#skills-over-mcp) forward the [Skills over MCP extension](https://modelcontextprotocol.io/extensions/skills/overview) from enabled upstream servers, including in Code Mode. The client controls skill loading. | Teach a multi-step process, such as investigating an organic traffic decline. Verify that the client discovers and uses the skill. |
 | **Input and output schemas** | The upstream tool implementation defines them. Ankka's metadata editor does not change schemas. | Specify required arguments, allowed values and result structure. Put date formats and parameter meaning next to the relevant fields. |
 | **Business knowledge and MCP resources** | Your team maintains the content. Cloudflare fetches resource listings from upstreams; clients decide how to use them. | Metrics, table relationships, timezones, freshness and known gaps. Retrieve relevant documents instead of repeating a full data dictionary in tool descriptions. |
 | **MCP prompt templates** | Upstreams can expose parameterized prompts; Cloudflare supports selecting and renaming them. Client presentation varies. | Offer a starter request such as a weekly marketing review. Prompts are generally selected by a person, not automatically applied as standing instructions. |
@@ -109,9 +109,8 @@ Repeat in both modes and supported clients after refreshing cached definitions.
 Measure routing accuracy separately from answer accuracy, latency and tokens.
 Descriptions guide selection; upstream permissions and allowlists enforce access.
 
-Sessions can report what did not work through the built-in
-[feedback source](GATEWAY_FEEDBACK.md); open reports are a good starting point
-for the next description pass.
+Your team can report problems through [Gateway Essentials](GATEWAY_FEEDBACK.md).
+Use open reports to decide which descriptions need another edit.
 
 ## When an upstream changes its tools
 
