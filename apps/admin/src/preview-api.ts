@@ -1,4 +1,4 @@
-import { GatewayApiError } from './api'
+import { ESSENTIALS_SOURCE_ID, GatewayApiError } from './api'
 import type {
   AgentEntrance,
   AgentGrant,
@@ -403,6 +403,10 @@ class PreviewGatewayAdminApi implements GatewayAdminApi {
   async getUpdate(): Promise<RuntimeUpdate> { return update(this.#scenario.startsWith('update')) }
 
   async discoverSource(url: string): Promise<SourceDiscovery> {
+    if (url === `${window.location.origin}/api/feedback/mcp`) {
+      return { schemaVersion: 1, status: 'authorization_required', endpoint: url, protocolVersion: '2025-11-25', authentication: 'oauth',
+        tools: [{ name: 'submit_gateway_feedback' }, { name: 'list_gateway_feedback' }] }
+    }
     // A host named `signin.` answers like a source that needs sign-in: a challenge, and no list.
     if (url.startsWith('https://signin.')) {
       return { schemaVersion: 1, status: 'authorization_required', endpoint: url, protocolVersion: '2026-07-28', authentication: 'oauth', tools: [] }
@@ -442,13 +446,14 @@ class PreviewGatewayAdminApi implements GatewayAdminApi {
   async saveSourceDraft(revision: number, source: SourceDraftInput): Promise<ManagedSources> {
     if (!this.#sources.installationEnabled) throw new GatewayApiError(409, 'source_addition_paused')
     if (revision !== this.#sources.revision) throw new GatewayApiError(409, 'source_conflict')
+    const essentials = source.url === `${window.location.origin}/api/feedback/mcp`
     this.#sources = {
       ...this.#sources,
       revision: this.#sources.revision + 1,
       sources: [...this.#sources.sources, {
-        id: `source-${(this.#sources.sources.length + 1).toString(16).padStart(16, '0')}`,
+        id: essentials ? ESSENTIALS_SOURCE_ID : `source-${(this.#sources.sources.length + 1).toString(16).padStart(16, '0')}`,
         ...structuredClone(source),
-        onBehalfOfUser: false,
+        onBehalfOfUser: essentials,
         status: 'draft',
       }],
     }

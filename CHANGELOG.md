@@ -4,6 +4,11 @@ Notable public product and repository changes are recorded here.
 
 ## Unreleased
 
+- Gateway Essentials combines feedback tools with a Start Here skill over MCP.
+  Anyone assigned to the existing Gateway Feedback connector can read the saved
+  guide after updating. Review assignments before upgrading. The separate
+  Start Here connector and its tool are retired. See the [upgrade steps](docs/GATEWAY_START_HERE.md#upgrading-an-existing-gateway).
+
 - Recover an unfinished gateway after the installation hands off to your
   Cloudflare account. If automatic removal stops, you can approve a fresh
   check of the recorded Worker and namespace. If setup may have created other

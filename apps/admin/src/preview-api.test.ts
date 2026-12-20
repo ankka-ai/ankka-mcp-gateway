@@ -15,6 +15,20 @@ describe('Team preview', () => {
     window.sessionStorage.removeItem('ankka-gateway-ui-preview-scenario')
   })
 
+  it('saves one individually authenticated Gateway Essentials connector with both feedback tools', async () => {
+    vi.stubEnv('VITE_GATEWAY_UI_PREVIEW', '1')
+    window.history.replaceState(null, '', '/sources?preview=ready')
+    const api = previewApi()
+    const url = `${window.location.origin}/api/feedback/mcp`
+    const { authentication, tools } = await api.discoverSource(url)
+    const saved = await api.saveSourceDraft((await api.getSources()).revision, {
+      url, authMode: authentication, label: 'Gateway Essentials', enabledTools: tools.map(tool => tool.name).sort(),
+    })
+    expect(saved.sources.find(source => source.url === url)).toMatchObject({
+      id: 'source-666565646261636b', authMode: 'oauth', onBehalfOfUser: true, enabledTools: ['list_gateway_feedback', 'submit_gateway_feedback'],
+    })
+  })
+
   it('offers an explicit Cloudflare-managed read-only scenario with synthetic people', async () => {
     vi.stubEnv('VITE_GATEWAY_UI_PREVIEW', '1')
     window.history.replaceState(null, '', '/team?preview=team-readonly')

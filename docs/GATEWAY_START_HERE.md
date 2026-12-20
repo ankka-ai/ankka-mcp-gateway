@@ -1,71 +1,58 @@
-# Start here
+# Start Here skill
 
-In Code Mode a model sees nothing but the connected servers' names before its
-first tool search. Whatever you want it to know about your sources before that
-search has exactly one slot: a source whose name says "read me first" and
-whose single tool returns the page. Start here is that source.
+Gateway Essentials publishes one MCP skill called `start-here` alongside the
+[feedback tools](GATEWAY_FEEDBACK.md). It helps your team decide which
+connector owns a fact, when a source might mislead them and where to find
+definitions or a longer method. The skill body stays in your Cloudflare account.
 
-It is built into the gateway release and installed like any other connector.
-The text stays in your Cloudflare account. Nothing is sent to Ankka.
+## Set up Gateway Essentials
 
-## Add the source
+1. In **Sources**, choose **Add Gateway Essentials**. Install the draft for
+   `/api/feedback/mcp` and keep individual sign-in enabled.
+2. In **Team**, assign Gateway Essentials to the people who should read the
+   source map. The skill and the selected feedback tools share this assignment.
+   Tool selection controls which feedback operations they can perform.
+3. In Gateway Management, enable `get_gateway_guide` and `set_gateway_guide`
+   for the operators who maintain the map. Read the current body before editing.
+   Until the first edit, the gateway generates a list of installed connectors
+   and their tool counts.
+4. Use `set_gateway_guide` to replace the entire body with up to 16,000
+   characters of Markdown or plain text. The gateway adds the skill name and
+   description. Leave out YAML frontmatter, credentials and personal information.
+   Every assigned user receives the same body.
 
-1. In **Sources**, choose **Add Start here**. It saves a draft for the
-   gateway's own `/api/guide/mcp` endpoint with its one tool selected. Agents
-   can do the same with `save_mcp_source_draft` and that URL. Set **Company**
-   so the Portal lists it as, for example, **Company B · Start here**.
-2. Install the draft. Each person signs in with their own gateway identity,
-   as for the feedback source.
-3. Assign the source in **Team** to everyone whose sessions should read it,
-   which is normally everyone.
+A short guide can cover several tools in a few sentences.
 
-## What the tool returns
+> Use Orders for net sales and refunds. Use Web Analytics for sessions and
+> channel attribution. For a conversion rate, check the reporting timezone
+> and read the team's measurement guide before joining the two sources.
 
-`get_source_map` takes no input and returns `text`, plus `authored`,
-`updatedAt` and `updatedBy`. Until an operator writes the text, the gateway
-returns a generated list of the installed connectors as the Portal names them,
-with their tool counts, and says how to replace it.
+## Upgrading an existing gateway
 
-The tool's description asks the model to call it first for any business or
-data question. The server's `initialize` instructions say the same for clients
-that pass them on. Neither forces a model to comply; the measurable test is to
-ask a fixed question in a fresh session and see whether the map was read.
+An installed Gateway Feedback connector becomes Gateway Essentials at its
+existing address. Its saved name, assignments, feedback permissions and reports
+stay in place. You can rename it in **Sources**. Review its audience before
+upgrading because anyone assigned to it can now read the saved guide.
 
-## Write the map
+The separate Start Here connector is retired. Its previous assignments do
+not grant access to Gateway Essentials. The skill reads the existing guide
+directly. Verify the skill through Gateway Essentials, then remove the retired
+connector in **Sources**. Removing either connector leaves the stored guide
+available to operators through Gateway Management.
 
-Operators write the text with `set_gateway_guide` on Gateway Management, up to
-16,000 characters of plain text or Markdown, replaced whole each time.
-`get_gateway_guide` reads it back with the author and time. Both tools appear
-in an agent's list only after they are selected in **Edit tools** for the
-management source.
+## Verify the skill
 
-Keep it short and keep it in one place. A good map names each source, what it
-owns, what it is not for, and where the longer method and vocabulary live, in
-your team's wiki or knowledge base. Do not copy tool descriptions or schemas
-into it; those stay with the sources. Do not put ownership statements into
-individual tool descriptions either: a pointer to this page is enough, and one
-text is maintainable where fourteen copies are not.
+Use a client that supports [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview).
+Sign in to Gateway Essentials and enable it in the Portal. In a fresh session,
+check that the client discovers `start-here`, then ask a question that needs
+the map. The client decides when to load a skill and may require approval.
+Clients without extension support can still use the selected feedback tools.
 
-## Storage and bounds
-
-The text lives in the gateway's existing Durable Object state under one key,
-with the author and time. It survives removing and reinstalling the source.
-The bound is 16,000 characters; a longer text is refused, never truncated.
-
-## When your team has a knowledge source
-
-If your team controls a wiki or documentation server and connects it to the
-client directly, put the map there and let that server's own instructions
-carry the "use together with the gateway" rule; its instructions reach the
-model at session start, which the Portal does not pass through. Start here
-is then unnecessary. See [Curating a gateway](GATEWAY_CURATION.md).
-
-## What it is not
-
-It is not a Cloudflare Portal description, which is not proven to reach the
-model, and not an MCP server instruction, which the Portal does not pass
-through. It is an ordinary tool result, which every client delivers.
-
-Local synthetic tests cover installation, per-user access, the generated
-default, writing and reading the text, the bounds, and removal. They do not
-prove that any particular client makes its model call the tool first.
+The server advertises the extension in `server/discover` and `initialize`.
+Use `skills/list` or `skills/get` to inspect the manifest and `resources/read`
+to read the Markdown. The direct URI is `skill://start-here/SKILL.md`.
+Through the [Cloudflare Portal](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/#skills-over-mcp),
+use the URI returned by discovery because Cloudflare adds a server prefix.
+Code Mode leaves skill discovery enabled. The manifest covers the exact UTF-8
+bytes of the file, so an edit changes its digest. Author and edit time appear
+only in the management response.

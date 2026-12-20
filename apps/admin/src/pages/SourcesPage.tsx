@@ -2,7 +2,7 @@ import { DropdownMenu, Input } from '@cloudflare/kumo'
 import { Button } from '../components/Button'
 import { Books, CaretDown, Database, GlobeSimple, MagnifyingGlass, Plus, X } from '@phosphor-icons/react'
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { GatewayApiError, GOOGLE_SHARED_OAUTH_BLOCK_MESSAGE, SOURCE_ADDITION_PAUSED_MESSAGE, type SourceDraftInput, type ManagementCredentialChoice, type SourceActionSummary, type SourceActionTools, type SourceDiscovery, type BigQuerySetups, isBigQueryPreflightFailure, rollbackEndsMessage, validHandoffUrl } from '../api'
+import { ESSENTIALS_SOURCE_ID, GatewayApiError, GOOGLE_SHARED_OAUTH_BLOCK_MESSAGE, SOURCE_ADDITION_PAUSED_MESSAGE, type SourceDraftInput, type ManagementCredentialChoice, type SourceActionSummary, type SourceActionTools, type SourceDiscovery, type BigQuerySetups, isBigQueryPreflightFailure, rollbackEndsMessage, validHandoffUrl } from '../api'
 import { SOURCE_CATALOG, type SourceCatalog, type SourceCatalogSource } from '../catalog'
 import { useGateway } from '../GatewayContext'
 import { GatewayEndpoint } from '../components/GatewayEndpoint'
@@ -108,6 +108,9 @@ function actionGuidance(action: SourceActionSummary, pollingPaused: boolean, acc
     if (action.state === 'recovery_required' && action.failureCode === 'source_connection_required') return 'Sign in to connect Gateway Management, then resume installation. Each assigned person uses their own sign-in. Keep Require user auth on if you use Cloudflare for setup.'
     if (action.state === 'recovery_required' && ['source_tools_required', 'source_tools_chosen'].includes(action.failureCode ?? '')) return 'Review the management tools and resume installation. Gateway Management is initially assigned to the person who added it.'
   }
+  if (action.sourceId === ESSENTIALS_SOURCE_ID && action.state === 'recovery_required' && action.failureCode === 'source_connection_required') {
+    return 'Sign in to connect Gateway Essentials, then resume installation. Keep Require user auth on in Cloudflare so each person signs in individually.'
+  }
   const unchosen = !toolsChosen && action.state === 'recovery_required' ? unchosenToolsGuidance(action) : null
   if (unchosen !== null) return unchosen
   if (accountToken && action.state === 'authorization_required') return 'This installation is prepared in your gateway. Check its status before taking another action. No new Cloudflare consent is needed.'
@@ -195,35 +198,20 @@ export function SourcesPage({ catalog = SOURCE_CATALOG }: SourcesPageProps) {
       setManagementError(error instanceof Error ? error.message : 'Gateway Management could not be added.')
     } finally { setAddingManagement(false) }
   }
-  const [feedbackError, setFeedbackError] = useState<string | null>(null)
-  const [addingFeedback, setAddingFeedback] = useState(false)
-  const feedbackInstalled = sources?.sources.some((source) => source.id === 'source-666565646261636b') === true
-  async function addFeedbackSource() {
-    setAddingFeedback(true)
-    setFeedbackError(null)
+  const [essentialsError, setEssentialsError] = useState<string | null>(null)
+  const [addingEssentials, setAddingEssentials] = useState(false)
+  const essentialsInstalled = sources?.sources.some((source) => source.id === ESSENTIALS_SOURCE_ID) === true
+  async function addEssentialsSource() {
+    setAddingEssentials(true)
+    setEssentialsError(null)
     try {
       const url = `${window.location.origin}/api/feedback/mcp`
       const discovered = await discoverSource(url)
-      await saveSourceDraft({ label: 'Gateway Feedback', url, authMode: 'oauth',
+      await saveSourceDraft({ label: 'Gateway Essentials', url, authMode: 'oauth',
         enabledTools: discovered.tools.map((tool) => tool.name).sort() })
     } catch (error) {
-      setFeedbackError(error instanceof Error ? error.message : 'Gateway Feedback could not be added.')
-    } finally { setAddingFeedback(false) }
-  }
-  const [guideError, setGuideError] = useState<string | null>(null)
-  const [addingGuide, setAddingGuide] = useState(false)
-  const guideInstalled = sources?.sources.some((source) => source.id === 'source-67756964656d6170') === true
-  async function addGuideSource() {
-    setAddingGuide(true)
-    setGuideError(null)
-    try {
-      const url = `${window.location.origin}/api/guide/mcp`
-      const discovered = await discoverSource(url)
-      await saveSourceDraft({ label: 'Start here', url, authMode: 'oauth',
-        enabledTools: discovered.tools.map((tool) => tool.name).sort() })
-    } catch (error) {
-      setGuideError(error instanceof Error ? error.message : 'Start here could not be added.')
-    } finally { setAddingGuide(false) }
+      setEssentialsError(error instanceof Error ? error.message : 'Gateway Essentials could not be added.')
+    } finally { setAddingEssentials(false) }
   }
   const [showLibrary, setShowLibrary] = useState(false)
   const [providerConnector, setProviderConnector] = useState<NativeConnectorRecipe | null>(null)
@@ -585,17 +573,11 @@ export function SourcesPage({ catalog = SOURCE_CATALOG }: SourcesPageProps) {
         <Button className="mt-3" variant="secondary" disabled={!installationEnabled || applyBlocked || addingManagement} onClick={() => void addManagementSource()}>{addingManagement ? 'Adding…' : 'Add Gateway Management'}</Button>
         {managementError ? <p role="alert" className="mt-2 text-sm text-kumo-danger">{managementError}</p> : null}
       </div> : null}
-      {!feedbackInstalled ? <div className="mt-6 rounded-lg border border-kumo-line p-4">
-        <h2 className="text-sm font-semibold text-kumo-strong">Gateway Feedback</h2>
-        <p className="mt-2 text-sm text-kumo-subtle">Let your team’s agents report a wrong description, a missing capability or stale data about any connector, and read the reports. Install this built-in connector, then assign it in Team to everyone who should report. Reports stay in your Cloudflare account.</p>
-        <Button className="mt-3" variant="secondary" disabled={!installationEnabled || applyBlocked || addingFeedback} onClick={() => void addFeedbackSource()}>{addingFeedback ? 'Adding…' : 'Add Gateway Feedback'}</Button>
-        {feedbackError ? <p role="alert" className="mt-2 text-sm text-kumo-danger">{feedbackError}</p> : null}
-      </div> : null}
-      {!guideInstalled ? <div className="mt-6 rounded-lg border border-kumo-line p-4">
-        <h2 className="text-sm font-semibold text-kumo-strong">Start here</h2>
-        <p className="mt-2 text-sm text-kumo-subtle">Give every session one page to read before it searches for tools: which connector owns which facts, what each is not for, and where your team keeps its method and vocabulary. Install this built-in connector, assign it in Team, then write the text with the set_gateway_guide tool on Gateway Management. Until you do, it lists your connectors.</p>
-        <Button className="mt-3" variant="secondary" disabled={!installationEnabled || applyBlocked || addingGuide} onClick={() => void addGuideSource()}>{addingGuide ? 'Adding…' : 'Add Start here'}</Button>
-        {guideError ? <p role="alert" className="mt-2 text-sm text-kumo-danger">{guideError}</p> : null}
+      {!essentialsInstalled ? <div className="mt-6 rounded-lg border border-kumo-line p-4">
+        <h2 className="text-sm font-semibold text-kumo-strong">Gateway Essentials</h2>
+        <p className="mt-2 text-sm text-kumo-subtle">Give your team the Start Here skill and tools to report and read feedback. Assign this connector in Team. Everyone assigned can read the same source map in clients that support Skills over MCP. Edit the map with set_gateway_guide on Gateway Management.</p>
+        <Button className="mt-3" variant="secondary" disabled={!installationEnabled || applyBlocked || addingEssentials} onClick={() => void addEssentialsSource()}>{addingEssentials ? 'Adding…' : 'Add Gateway Essentials'}</Button>
+        {essentialsError ? <p role="alert" className="mt-2 text-sm text-kumo-danger">{essentialsError}</p> : null}
       </div> : null}
 
       {bigQueryError ? <p role="alert" className="notice-banner notice-error mt-6">{bigQueryError}</p> : null}

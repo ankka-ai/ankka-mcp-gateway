@@ -1,5 +1,8 @@
 import * as v from 'valibot'
 
+// These source identities also bind existing installations to their Cloudflare resources.
+export const ESSENTIALS_SOURCE_ID = 'source-666565646261636b'
+export const RETIRED_GUIDE_ID = 'source-67756964656d6170'
 const sourceAuthModeSchema = v.picklist(['none', 'oauth', 'access_service_token'])
 /**
  * Where you write a service-token source's credential: identifiers only. The gateway never handles the token.
