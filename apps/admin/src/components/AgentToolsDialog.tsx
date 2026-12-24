@@ -94,7 +94,7 @@ export function AgentToolsDialog({ agent, reach, sources, disabled, loadTools, o
             <h3 className="text-sm font-semibold text-kumo-strong">{entry.label}</h3>
             {entry.prefix ? <p className="mt-1 text-xs text-kumo-subtle">The agent sees these as <code className="break-all">{entry.prefix}__tool_name</code>.</p> : null}
             <div className="mt-3">
-              <ToolChecklist tools={entry.tools} selected={entry.selected} disabled={disabled} listLabel={`${entry.label} tools`}
+              <ToolChecklist eventsNotice={false} tools={entry.tools} selected={entry.selected} disabled={disabled} listLabel={`${entry.label} tools`}
                 missingDescription="The connector gave no description."
                 onChange={(next) => setLoaded(current => current?.map(item => item.sourceId === entry.sourceId ? { ...item, selected: next } : item) ?? current)} />
             </div>

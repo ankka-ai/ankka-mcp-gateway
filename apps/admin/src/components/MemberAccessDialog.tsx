@@ -5,6 +5,7 @@ import { X } from '@phosphor-icons/react'
 import { useRef, useState } from 'react'
 import type { Team, TeamMember } from '../api'
 import { Button } from './Button'
+import { EventsNotice } from './EventsNotice'
 
 interface MemberAccessDialogProps {
   member: TeamMember
@@ -35,6 +36,7 @@ export function MemberAccessDialog({ member, sources, disabled, onChange, dashbo
             <Dialog.Close render={<Button variant="ghost" aria-label="Close member access" />}><X size={20} aria-hidden="true" /></Dialog.Close>
           </div>
           <Dialog.Description className="mt-4 text-sm leading-6 text-kumo-subtle">{connectorAccessFromTeam ? 'Connector access is managed by their teams. Edit a team to change its connectors.' : 'Select connectors to grant access to their tools. Tools are shared per connector.'}</Dialog.Description>
+          {connectorAccessFromTeam ? null : <EventsNotice />}
         </header>
         <div className="overflow-y-auto overscroll-contain px-5 sm:px-6">
           {dashboardAccessAvailable ? <div className="border-b border-kumo-line py-4">

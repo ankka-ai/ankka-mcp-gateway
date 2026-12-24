@@ -2,6 +2,7 @@ import { Checkbox } from './Checkbox'
 import { type ReactNode, useId, useMemo, useState } from 'react'
 import type { DiscoveredTool } from '../api'
 import { Button } from './Button'
+import { EventsNotice } from './EventsNotice'
 
 interface ToolChecklistProps {
   tools: DiscoveredTool[]
@@ -16,6 +17,8 @@ interface ToolChecklistProps {
   allTools?: boolean
   onAllToolsChange?(value: boolean): void
   disabled?: boolean
+  /** Off for the gateway's own connectors, which send no events, and for agents, whose entrance forwards none. */
+  eventsNotice?: boolean
 }
 
 function annotation(tool: DiscoveredTool): string {
@@ -32,7 +35,7 @@ function annotation(tool: DiscoveredTool): string {
  * source fills it from Cloudflare's synced list after the operator has connected it. Names, descriptions and hints are
  * source-authored either way: review aids, never an authorization boundary.
  */
-export function ToolChecklist({ tools, selected, onChange, listLabel, missingDescription, renderDetails, statusByName, allTools = false, onAllToolsChange, disabled = false }: ToolChecklistProps) {
+export function ToolChecklist({ tools, selected, onChange, listLabel, missingDescription, renderDetails, statusByName, allTools = false, onAllToolsChange, disabled = false, eventsNotice = true }: ToolChecklistProps) {
   const [filter, setFilter] = useState('')
   const filterId = useId()
   const selectedNames = useMemo(() => new Set(allTools ? tools.map((tool) => tool.name) : selected), [allTools, selected, tools])
@@ -92,6 +95,7 @@ export function ToolChecklist({ tools, selected, onChange, listLabel, missingDes
       <p className="mt-2 max-w-[80ch] text-xs leading-5 text-kumo-subtle">
         You can allow read and edit tools. Everyone assigned to this connector can use the selected tools within the connected account’s permissions. Check what each tool can change before selecting it; provider permissions must enforce the access you intend.
       </p>
+      {eventsNotice ? <EventsNotice /> : null}
       <div className="mt-4 grid max-h-[38rem] gap-3 overflow-y-auto pr-1" tabIndex={0} aria-label={listLabel}>
         {visibleTools.map((tool) => (
           <div key={tool.name}>

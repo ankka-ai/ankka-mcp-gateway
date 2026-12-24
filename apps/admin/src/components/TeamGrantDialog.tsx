@@ -4,6 +4,7 @@ import { X } from '@phosphor-icons/react'
 import { type FormEvent, useId, useRef, useState } from 'react'
 import type { Team, TeamGrant } from '../api'
 import { Button } from './Button'
+import { EventsNotice } from './EventsNotice'
 
 const EMAIL = /^[^\s@]{1,64}@[A-Za-z0-9.-]{1,190}$/u
 
@@ -108,6 +109,7 @@ export function TeamGrantDialog({ team, sources, disabled, onSave }: TeamGrantDi
             <fieldset className="mt-5">
               <legend className="text-sm font-medium">Connectors</legend>
               <p className="mt-2 text-xs leading-5 text-kumo-subtle">All MCPs includes every installed MCP and automatically allows new MCPs added to this gateway.</p>
+              <EventsNotice />
               <label className="mt-3 flex min-h-11 cursor-pointer items-center gap-3 text-sm font-medium text-kumo-strong">
                 <Checkbox checked={allSources} disabled={disabled} onChange={(event) => {
                   setAllSources(event.target.checked)

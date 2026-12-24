@@ -7,7 +7,10 @@ Cloudflare's Portal [supports it since 18 December 2026](https://developers.clou
 
 Your gateway configures the Portal and does not carry ordinary MCP traffic, so
 events reach your users without an Ankka setting or update. That also means
-you cannot turn them off, or choose event types, in the gateway today.
+you cannot turn them off, or choose event types, in the gateway today. The
+dashboard says so where you choose a connector's tools and where you assign
+connectors to people. It shows the same notice for every connector you add,
+because the gateway cannot see whether a protected one offers events.
 
 > **Tool selection does not cover events.** Cloudflare documents event access
 > per connector, and its Portal API has an allowlist for tools and one for
