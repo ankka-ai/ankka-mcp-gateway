@@ -80,7 +80,8 @@ rewrite it. Hosted installation resource hashes retain their historical
 `read_only` labels so updates, ownership verification, recovery, and removal
 continue to recognize existing receipts. These labels are not sent to Cloudflare
 as authorization controls. The actual Cloudflare policy remains default-deny
-with exactly the selected tools enabled.
+with exactly the selected tools enabled. Tool selection does not cover
+[MCP Events](MCP_EVENTS.md), which Cloudflare forwards per connector.
 
 Agent-authored API connectors, BigQuery and other dedicated readers, and
 provider-specific read-only OAuth recipes retain their existing restrictions.

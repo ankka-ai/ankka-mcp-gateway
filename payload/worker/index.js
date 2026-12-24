@@ -1456,8 +1456,13 @@ function collectToolPage(result, tools, names) {
   return result.nextCursor;
 }
 
+// MCP 2026-07-28 requires the version and the client's capabilities on every
+// request. A server that speaks no older protocol refuses a request without
+// them, so there is no session handshake to fall back to.
 function modernRequestMeta() {
   return {
+    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+    'io.modelcontextprotocol/clientCapabilities': {},
     'io.modelcontextprotocol/clientInfo': {
       name: 'ankka-mcp-gateway',
       version: '1.0.0',
