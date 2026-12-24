@@ -4,6 +4,11 @@ Notable public product and repository changes are recorded here.
 
 ## Unreleased
 
+- Add a Release workflow that can build, sign and publish a gateway release
+  without a maintainer's computer. The signing key stays in a key service, and
+  a maintainer approves every release. It is off until its protected
+  environment is set up. See [Release workflow](docs/RELEASE_WORKFLOW.md).
+
 - Add connectors that speak only MCP `2026-07-28`. Your gateway left out two
   fields that version requires on every request, so a strict server refused
   discovery and the connector could not be added. Connectors that offer

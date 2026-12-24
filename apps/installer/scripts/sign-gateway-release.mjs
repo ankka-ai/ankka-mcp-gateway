@@ -943,19 +943,39 @@ function immutablePlan(plan) {
 }
 
 /**
- * Independently validates and signs one complete public gateway release.
+ * Signs through a key this process never holds, such as one in a key service.
+ * The signer gets its own copy of the statement, and its answer is accepted
+ * only when it verifies under the expected public key.
+ */
+async function signReleaseStatementExternally(statementBytes, signStatement, encodedPublicKey) {
+  const expectedPublic = decodePublicKey(encodedPublicKey);
+  const signature = await signStatement(Buffer.from(statementBytes));
+  if (
+    !(signature instanceof Uint8Array) || signature.byteLength !== 64 ||
+    !ed25519Verify(null, statementBytes, {
+      key: Buffer.concat([SPKI_PUBLIC_PREFIX, expectedPublic]), format: 'der', type: 'spki',
+    }, signature)
+  ) fail();
+  return Buffer.from(signature).toString('base64url');
+}
+
+/**
+ * Independently validates and signs one complete public gateway release, with
+ * either `privateKeySeed` or `signStatement`, never both.
  * `privateKeySeed` is consumed: the exact caller-provided 32-byte view and all
  * internal secret-bearing buffers are zeroed before this function settles.
- * No environment, Keychain, network, R2, Wrangler, or Worker API is consulted.
+ * This function consults no environment, Keychain, network, R2, Wrangler, or
+ * Worker API; a `signStatement` callback decides how it reaches its key.
  */
 export async function prepareSignedReleasePublishPlan(input) {
   const seed = isRecord(input) ? input.privateKeySeed : undefined;
+  const external = isRecord(input) && Object.hasOwn(input, 'signStatement');
   let loaded;
   try {
     const ordinaryKeys = [
       'channel',
       'keyId',
-      'privateKeySeed',
+      external ? 'signStatement' : 'privateKeySeed',
       'publicKey',
       'release',
       'releaseDirectory',
@@ -972,7 +992,9 @@ export async function prepareSignedReleasePublishPlan(input) {
       !v.is(STRING_SCHEMA, input.release) || !RELEASE_PATTERN.test(input.release) ||
       !v.is(STRING_SCHEMA, input.keyId) || !KEY_ID_PATTERN.test(input.keyId) ||
       !v.is(STRING_SCHEMA, input.publicKey) || !PUBLIC_KEY_PATTERN.test(input.publicKey) ||
-      !(seed instanceof Uint8Array) || seed.byteLength !== 32
+      (external
+        ? !v.is(v.function(), input.signStatement)
+        : !(seed instanceof Uint8Array) || seed.byteLength !== 32)
     ) fail();
 
     loaded = await loadVerifiedPublicRelease(input.releaseDirectory, input.release);
@@ -992,7 +1014,9 @@ export async function prepareSignedReleasePublishPlan(input) {
     ), 'utf8');
     let signature;
     try {
-      signature = signReleaseStatement(signatureStatement, seed, input.publicKey);
+      signature = external
+        ? await signReleaseStatementExternally(signatureStatement, input.signStatement, input.publicKey)
+        : signReleaseStatement(signatureStatement, seed, input.publicKey);
     } finally {
       signatureStatement.fill(0);
     }

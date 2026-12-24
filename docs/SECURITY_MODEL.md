@@ -360,6 +360,14 @@ before hashing. The installer verifies the signed channel, key identity,
 origin, manifest, deployment contract, and every payload digest before use;
 requests and gateway configuration cannot redirect that authority.
 
+The optional [Release workflow](RELEASE_WORKFLOW.md) can sign without a
+maintainer's computer. The key stays in a key service that accepts only that
+workflow on `main`. The publishing credentials live in a GitHub environment
+that a maintainer must approve for each release. A job without credentials
+first refuses to continue unless that approval is required and cannot be
+bypassed. Whoever can approve, or change that environment, can reach every
+gateway on the channel, so an agent must have neither ability.
+
 See [Release integrity](RELEASING.md) for publication and signing-key lifecycle
 requirements.
 

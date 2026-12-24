@@ -74,6 +74,8 @@ installed release; a document or fixture is not a compatibility certification.
   release integrity, logging, and known limitations.
 - [Release integrity](RELEASING.md): manifests, signatures, pinned authority,
   and publication requirements.
+- [Release workflow](RELEASE_WORKFLOW.md): signing and publishing from GitHub
+  Actions with a maintainer's approval, its setup and recovery.
 - [Support policy](../SUPPORT.md): best-effort support, latest-release-only
   fixes, and reporting boundaries.
 - [Report a vulnerability privately](../SECURITY.md).

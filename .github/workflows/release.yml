@@ -1,0 +1,174 @@
+name: Release
+run-name: ${{ inputs.release }} (${{ inputs.channel }})
+
+# Started by hand, from main only. `candidate` holds no credential. `release`
+# waits for a person to approve the `release` environment, which alone holds
+# the credentials and is the only identity the signing key accepts.
+# Setup, approval and recovery: docs/RELEASE_WORKFLOW.md.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release name, such as gateway-v1.2.3
+        required: true
+        type: string
+      channel:
+        description: canary signs and publishes a prerelease; stable is also offered to installed gateways
+        required: true
+        type: choice
+        options: [canary, stable]
+        default: canary
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CHANNEL: ${{ inputs.channel }}
+  CONTROL_PLANE_ORIGIN: https://deploy.ankka.ai
+  RELEASE: ${{ inputs.release }}
+
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    outputs:
+      manifest-sha256: ${{ steps.build.outputs.manifest-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Refuse unless this release needs a person's approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-preflight.mjs
+      - run: npm run check:toolchain
+      - run: npm ci --ignore-scripts
+      - id: build
+        name: Build the unsigned candidate
+        run: |
+          node apps/installer/scripts/build-gateway-release-candidate.mjs \
+            --source "$GITHUB_WORKSPACE" --source-commit "$GITHUB_SHA" \
+            --control-plane-origin "$CONTROL_PLANE_ORIGIN" --release "$RELEASE" > "$RUNNER_TEMP/candidate.json"
+          manifest="$(jq -er .manifestSha256 "$RUNNER_TEMP/candidate.json")"
+          artifact="$(jq -er .artifact.treeSha256 "$RUNNER_TEMP/candidate.json")"
+          echo "manifest-sha256=$manifest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Approve only if you asked for this release"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Release | \`$RELEASE\` |"
+            echo "| Channel | \`$CHANNEL\` |"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Artifact SHA-256 | \`$artifact\` |"
+            echo "| Manifest SHA-256 | \`$manifest\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Rebuild the candidate that was approved
+        env:
+          APPROVED_MANIFEST: ${{ needs.candidate.outputs.manifest-sha256 }}
+        run: |
+          node apps/installer/scripts/build-gateway-release-candidate.mjs \
+            --source "$GITHUB_WORKSPACE" --source-commit "$GITHUB_SHA" \
+            --control-plane-origin "$CONTROL_PLANE_ORIGIN" --release "$RELEASE" \
+            --out "$RUNNER_TEMP/candidate" > "$RUNNER_TEMP/candidate.json"
+          test "$(jq -er .manifestSha256 "$RUNNER_TEMP/candidate.json")" = "$APPROVED_MANIFEST"
+      - name: Inventory dependencies
+        run: |
+          node scripts/generate-release-sbom.mjs --source "$GITHUB_WORKSPACE" --source-commit "$GITHUB_SHA" \
+            --release "$RELEASE" --out "$RUNNER_TEMP/sbom.cdx.json"
+      # Publishing needs one exact GitHub CLI. Get it before anything is signed.
+      - name: Install the reviewed GitHub CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(sed -nE "s/^const REQUIRED_GITHUB_CLI_VERSION = '([0-9.]+)';$/\1/p" apps/installer/scripts/publish-github-release.mjs)"
+          archive="gh_${version}_linux_amd64"
+          cd "$RUNNER_TEMP"
+          gh release download "v$version" --repo cli/cli --pattern "$archive.tar.gz"
+          gh attestation verify "$archive.tar.gz" --repo cli/cli
+          tar -xzf "$archive.tar.gz"
+          echo "$RUNNER_TEMP/$archive/bin" >> "$GITHUB_PATH"
+      - name: Sign
+        env:
+          RELEASE_KEY_ID: ${{ vars.RELEASE_KEY_ID }}
+          RELEASE_KMS_KEY_VERSION: ${{ secrets.RELEASE_KMS_KEY_VERSION }}
+          RELEASE_KMS_PROVIDER: ${{ secrets.RELEASE_KMS_PROVIDER }}
+          RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
+        run: |
+          node apps/installer/scripts/sign-gateway-release-with-kms.mjs \
+            --release-dir "$RUNNER_TEMP/candidate" --release "$RELEASE" --channel "$CHANNEL" \
+            --key-id "$RELEASE_KEY_ID" --public-key "$RELEASE_PUBLIC_KEY" --out "$RUNNER_TEMP/signed"
+      # This repository's logs are public, so Wrangler's output, which can name
+      # the account, is kept out of them here and below.
+      - name: Publish the signed files, create-only
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RELEASE_BUCKET: ${{ secrets.RELEASE_BUCKET }}
+          RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
+        run: bash scripts/publish-signed-release.sh "$RUNNER_TEMP/signed" "$RUNNER_TEMP/publication.json"
+      - name: Publish the GitHub Release
+        env:
+          RELEASE_GITHUB_TOKEN: ${{ secrets.RELEASE_GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$RELEASE_GITHUB_TOKEN" | gh auth login --hostname github.com --with-token
+          publish=apps/installer/scripts/publish-github-release.mjs
+          node "$publish" --release-dir "$RUNNER_TEMP/candidate" --publish-dir "$RUNNER_TEMP/signed" \
+            --publication-result "$RUNNER_TEMP/publication.json" --repository "$GITHUB_REPOSITORY" \
+            --sbom "$RUNNER_TEMP/sbom.cdx.json" --out "$RUNNER_TEMP/github-release" > /dev/null
+          node "$publish" --publish-output-dir "$RUNNER_TEMP/github-release"
+          gh auth logout --hostname github.com
+      - name: Offer the release to installed gateways
+        if: inputs.channel == 'stable'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          installer="$RUNNER_TEMP/installer"
+          jq '{artifactSha256, channel, controlPlaneOrigin, keyId, publicKey, release, schemaVersion}' \
+            "$RUNNER_TEMP/publication.json" > "$RUNNER_TEMP/pin.json"
+          node apps/installer/scripts/generate-reviewed-canary.mjs --pin "$RUNNER_TEMP/pin.json" \
+            --publication-result "$RUNNER_TEMP/publication.json" --output-dir "$installer"
+          if ! node_modules/.bin/wrangler deploy --config "$installer/wrangler.canary.toml" > "$RUNNER_TEMP/deploy.log" 2>&1; then
+            echo "The release is published, but the installer was not deployed. See docs/RELEASE_WORKFLOW.md."
+            exit 1
+          fi
+          expected="$(jq -er '.release + " sha256:" + .artifactSha256' "$RUNNER_TEMP/pin.json")"
+          for attempt in $(seq 12); do
+            offered="$(curl -fsS -m 10 -H 'x-ankka-update-contract: api-sources-v1' "$CONTROL_PLANE_ORIGIN/api/releases/stable" |
+              jq -r '.release.id + " " + .release.artifactSha256' || true)"
+            if [ "$offered" = "$expected" ]; then echo "Offered on stable: $offered"; exit 0; fi
+            sleep 10
+          done
+          echo "The installer was deployed, but stable does not offer $RELEASE yet."
+          exit 1

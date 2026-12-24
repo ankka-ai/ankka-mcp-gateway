@@ -139,6 +139,9 @@ they are explicitly documented as non-secret.
   Terraform state, private keys, or generated deployment output.
 - Production deployment credentials, signing keys, and CI authority remain
   outside this repository even when the implementation they invoke is public.
+  The Release workflow reaches them only after a maintainer approves its
+  `release` environment. An agent may start that workflow when asked, and must
+  never approve it or change that environment.
 
 ## Debugging and release operations
 
