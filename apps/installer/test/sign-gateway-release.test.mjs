@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, verify as ed25519Verify } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign as ed25519Sign, verify as ed25519Verify } from 'node:crypto';
 import { Readable, Writable } from 'node:stream';
 import {
   chmod,
@@ -13,6 +13,7 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { runKmsReleaseSigningCli } from '../scripts/sign-gateway-release-with-kms.mjs';
 import {
   APPROVED_CLOUDFLARE_CONTRACT,
   REQUIRED_OAUTH_SCOPES,
@@ -598,5 +599,98 @@ describe.each([
         `// ankka-control-plane-origin:https://deploy.ankka.ai\nconst ${identifier} = ${JSON.stringify(value)}; export default {}`);
       await expect(prepare(input)).rejects.toMatchObject({ code: 'release_signing_failed' });
     } finally { await input.cleanup(); }
+  });
+});
+
+describe('signing with a key in Google Cloud KMS', () => {
+  const KEY_VERSION = 'projects/synthetic/locations/global/keyRings/ring/cryptoKeys/key/cryptoKeyVersions/1';
+  const PROVIDER = 'projects/123/locations/global/workloadIdentityPools/pool/providers/github';
+  const ENVIRONMENT = Object.freeze({
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'synthetic-request-bearer',
+    ACTIONS_ID_TOKEN_REQUEST_URL: 'https://actions.example.com/token?api-version=2',
+    RELEASE_KMS_KEY_VERSION: KEY_VERSION,
+    RELEASE_KMS_PROVIDER: PROVIDER,
+  });
+
+  /** GitHub, Google's token exchange and KMS, with one answer replaced per test. */
+  function google(privateKey, replace = {}) {
+    const calls = [];
+    return { calls, fetchImpl: async (url, init) => {
+      const { hostname } = new URL(url);
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push({ url, body, authorization: init.headers.authorization, redirect: init.redirect });
+      if (replace[hostname]) return replace[hostname]();
+      if (hostname === 'actions.example.com') return Response.json({ value: 'github-identity' });
+      if (hostname === 'sts.googleapis.com') return Response.json({ access_token: 'google-access' });
+      return Response.json({ signature: ed25519Sign(null, Buffer.from(body.data, 'base64'), privateKey).toString('base64') });
+    } };
+  }
+
+  async function run(input, key, fetchImpl, environment = ENVIRONMENT) {
+    const [stdout, stderr] = [captureWritable(), captureWritable()];
+    const out = path.join(input.sandbox, 'signed');
+    const code = await runKmsReleaseSigningCli({ environment, fetchImpl, stdout: stdout.stream, stderr: stderr.stream,
+      argv: ['--release-dir', input.releaseDirectory, '--release', RELEASE, '--channel', CHANNEL,
+        '--key-id', KEY_ID, '--public-key', key.publicKey, '--out', out] });
+    return { code, out, stdout: stdout.read(), stderr: stderr.read() };
+  }
+
+  it('produces the same envelope as the offline signer and sends each credential only to its own service', async () => {
+    const input = await releaseFixture();
+    try {
+      const key = signingKey();
+      const { calls, fetchImpl } = google(key.privateKey);
+      const result = await run(input, key, fetchImpl);
+      expect(result).toMatchObject({ code: 0, stderr: '' });
+      const { prepared } = await prepare(input, key);
+      const envelope = await readFile(path.join(result.out,
+        `objects/ankka-mcp-gateway/releases/${CHANNEL}/${RELEASE}/release-envelope.json`), 'utf8');
+      expect(envelope).toBe(prepared.releaseEnvelopeCanonicalJson);
+      expect(calls.map(({ url, authorization }) => [url, authorization])).toEqual([
+        [`https://actions.example.com/token?api-version=2&audience=${encodeURIComponent(`https://iam.googleapis.com/${PROVIDER}`)}`,
+          'Bearer synthetic-request-bearer'],
+        ['https://sts.googleapis.com/v1/token', undefined],
+        [`https://cloudkms.googleapis.com/v1/${KEY_VERSION}:asymmetricSign`, 'Bearer google-access'],
+      ]);
+      expect(calls.every((call) => call.redirect === 'error')).toBe(true);
+      expect(calls[1].body).toMatchObject({ audience: `//iam.googleapis.com/${PROVIDER}`, subjectToken: 'github-identity' });
+    } finally {
+      await input.cleanup();
+    }
+  });
+
+  it.each([
+    ['a signature from another key', () => google(signingKey().privateKey), 'release_signing_failed'],
+    ['a refused exchange', (key) => google(key.privateKey, {
+      'sts.googleapis.com': () => new Response('synthetic provider text', { status: 403 }) }), 'release_exchange_http_403'],
+    ['a malformed key service answer', (key) => google(key.privateKey, {
+      'cloudkms.googleapis.com': () => Response.json({ signature: 'short' }) }), 'release_kms_answer_invalid'],
+  ])('writes nothing and reports a fixed code after %s', async (_label, provider, reason) => {
+    const input = await releaseFixture();
+    try {
+      const key = signingKey();
+      const result = await run(input, key, provider(key).fetchImpl);
+      expect(result).toMatchObject({ code: 1, stdout: '', stderr: `Release signing failed: ${reason}. Nothing was published.\n` });
+      await expect(lstat(result.out)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await input.cleanup();
+    }
+  });
+
+  it('refuses to run without its configuration, and refuses two signing authorities at once', async () => {
+    const input = await releaseFixture();
+    try {
+      const key = signingKey();
+      const result = await run(input, key, () => { throw new Error('no call expected'); }, {});
+      expect(result.stderr).toContain('release_kms_not_configured');
+      const seed = Buffer.from(key.seed);
+      await expect(prepareSignedReleasePublishPlan({
+        channel: CHANNEL, keyId: KEY_ID, publicKey: key.publicKey, release: RELEASE, releaseDirectory: input.releaseDirectory,
+        privateKeySeed: seed, signStatement: () => new Uint8Array(64),
+      })).rejects.toMatchObject({ code: 'release_signing_failed' });
+      expect([...seed]).toEqual(Array.from({ length: 32 }, () => 0));
+    } finally {
+      await input.cleanup();
+    }
   });
 });

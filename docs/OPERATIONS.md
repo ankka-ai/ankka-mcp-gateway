@@ -37,6 +37,9 @@ loading this text on every turn. Known failure signatures live in
 - Use the existing release automation and exact-source CI check reuse. Do not
   recreate signing, publishing, or deployment steps by hand. Measure slow phases
   before optimizing them; parallelize independent tests before adding tooling.
+- When asked for a release, start the [Release workflow](RELEASE_WORKFLOW.md)
+  once it is set up. Never approve, configure or bypass its `release`
+  environment; a maintainer does that.
 - Reuse the release entry point and private runbook already identified in this
   session. Keep machine-specific paths and signing details outside this public
   repository. Do not repeat tooling discovery during the same release task.

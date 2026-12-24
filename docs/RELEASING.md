@@ -64,6 +64,11 @@ The private signing seed is never committed, placed in CI, stored in
 Cloudflare, or given to the publisher. Source availability does not confer
 signing authority.
 
+The [Release workflow](RELEASE_WORKFLOW.md) can request a signature from a key
+service that holds the same key and never reveals it. The service accepts only
+that workflow, on `main`, after a maintainer approves the run. This gives an
+approved run signing authority; it does not give CI the key.
+
 ## Publication
 
 Signed releases are published create-only. A version prefix must be empty
@@ -82,7 +87,9 @@ responses carry independently verified signatures and exact artifact identities.
 promote a channel, or update a gateway.
 
 Signing, publication, installer deployment, public activation, rollback, and
-stable promotion are separate maintainer-approved operations.
+stable promotion are separate maintainer-approved operations. In the
+[Release workflow](RELEASE_WORKFLOW.md), one maintainer approval covers signing
+and publishing one named release and, on the stable channel only, promoting it.
 
 ## Verifying a published release
 
