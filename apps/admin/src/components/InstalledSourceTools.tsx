@@ -216,6 +216,7 @@ export function InstalledSourceToolsEditor({ source, disabled, onLoad, onRefresh
                     listLabel={`${source.label} ${builtin ? 'available' : 'synced'} tools`}
                     missingDescription={builtin ? 'This tool has no description in the installed gateway release.' : 'This tool has no description in Cloudflare’s synced list.'}
                     disabled={busy || stale || pending !== null}
+                    eventsNotice={!builtin}
                     renderDetails={(tool) => (allTools || selectedNames.has(tool.name)) ? (
                       <ToolPresentation name={tool.name} upstreamDescription={tool.description ?? ''}
                         value={metadataByName.get(tool.name)} disabled={busy || stale || pending !== null}
