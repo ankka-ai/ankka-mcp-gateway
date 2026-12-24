@@ -4,6 +4,15 @@ Notable public product and repository changes are recorded here.
 
 ## Unreleased
 
+- Add connectors that speak only MCP `2026-07-28`. Your gateway left out two
+  fields that version requires on every request, so a strict server refused
+  discovery and the connector could not be added. Connectors that offer
+  [MCP Events](docs/MCP_EVENTS.md) must speak this version.
+
+- Document MCP Events. Cloudflare's Portal now forwards events from connected
+  sources, and has no allowlist for them as it does for tools. Review who is
+  assigned to connectors with a shared sign-in.
+
 - Gateway Essentials combines feedback tools with a Start Here skill over MCP.
   Anyone assigned to the existing Gateway Feedback connector can read the saved
   guide after updating. Review assignments before upgrading. The separate

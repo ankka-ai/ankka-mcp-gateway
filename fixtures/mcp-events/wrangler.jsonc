@@ -1,0 +1,10 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "ankka-mcp-events-fixture",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-09-02",
+  "workers_dev": true,
+  "preview_urls": false,
+  "logpush": false,
+  "observability": { "enabled": false }
+}

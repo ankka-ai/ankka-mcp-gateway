@@ -126,6 +126,12 @@ edits, using the connected upstream identity. There is no separate per-person
 read/edit role or per-call approval layer. See [source capabilities](SOURCE_CAPABILITIES.md)
 for the operation risks, rollout boundary, and read-only connector exceptions.
 
+[MCP Events](MCP_EVENTS.md) are outside the tool allowlist. Cloudflare's Portal
+forwards them from any assigned connector that offers them, documents access per
+connector and has no allowlist for event types. With a shared connection, assume
+every assigned person can receive every event the shared account can see. The
+agent entrance forwards no event method.
+
 <a id="agent-access"></a>
 
 [Agents](AGENT_ACCESS.md) are hosted MCP clients that use the Portal with
