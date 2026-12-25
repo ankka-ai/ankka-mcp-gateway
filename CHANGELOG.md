@@ -4,6 +4,13 @@ Notable public product and repository changes are recorded here.
 
 ## Unreleased
 
+- Let the dashboard use login providers added after install. If you selected a
+  new provider, such as your team's single sign-on, on the dashboard's Access
+  application, **Team** stopped loading and administrators added through Team
+  lost dashboard access. The gateway now leaves login methods to your
+  Cloudflare account and still checks the application and who its policy
+  admits. See [Dashboard sign-in methods](docs/TEAM_ACCESS.md#dashboard-sign-in-methods).
+
 - Add a Release workflow that can build, sign and publish a gateway release
   without a maintainer's computer. The signing key stays in a key service, and
   a maintainer approves every release. It is off until its protected

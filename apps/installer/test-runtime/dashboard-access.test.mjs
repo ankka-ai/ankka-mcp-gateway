@@ -29,11 +29,11 @@ test('Dashboard grant resumes from SQLite after a lost policy write and revocati
   const target = {
     applicationId: 'synthetic-dashboard-app', policyId: 'synthetic-dashboard-policy',
     applicationName: 'Synthetic dashboard', policyName: 'Synthetic administrators',
-    hostname: 'manage.example.com', aud: gateway.env.CF_ACCESS_AUD, allowedIdps: ['synthetic-idp'],
+    hostname: 'manage.example.com', aud: gateway.env.CF_ACCESS_AUD,
   };
   gateway.env.FIXTURE_DASHBOARD_TARGET = JSON.stringify(target);
   provider.state.apps.set(target.applicationId, { id: target.applicationId, type: 'self_hosted',
-    domain: target.hostname, name: target.applicationName, aud: target.aud, allowed_idps: target.allowedIdps });
+    domain: target.hostname, name: target.applicationName, aud: target.aud, allowed_idps: ['synthetic-idp'] });
   provider.state.policies.set(target.applicationId, [{ id: target.policyId, name: target.policyName,
     decision: 'allow', precedence: 1, include: ['admin@example.com', 'owner@example.com'].map(email => ({ email: { email } })),
     exclude: [], require: [] }]);

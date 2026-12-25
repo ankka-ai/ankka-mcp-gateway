@@ -6971,12 +6971,12 @@ function installDashboardTarget(gateway) {
   const target = {
     applicationId: 'synthetic-dashboard-app', policyId: 'synthetic-dashboard-policy',
     policyName: 'Gateway administrators [synthetic-dashboard]', applicationName: 'Gateway management [synthetic-dashboard]',
-    hostname: 'manage.example.com', aud: gateway.env.CF_ACCESS_AUD, allowedIdps: ['synthetic-idp'],
+    hostname: 'manage.example.com', aud: gateway.env.CF_ACCESS_AUD,
   };
   gateway.env.DASHBOARD_ACCESS_TARGET = async () => target;
   gateway.provider.state.apps.set(target.applicationId, {
     id: target.applicationId, type: 'self_hosted', name: target.applicationName,
-    domain: target.hostname, aud: target.aud, allowed_idps: target.allowedIdps,
+    domain: target.hostname, aud: target.aud, allowed_idps: ['synthetic-idp'],
   });
   gateway.provider.state.policies.set(target.applicationId, [{
     id: target.policyId, name: target.policyName, decision: 'allow', precedence: 1,
@@ -7058,6 +7058,32 @@ test('dashboard access fails closed on live policy drift, missing credential, or
   delete gateway.env.ANKKA_MANAGEMENT_TOKEN;
   assert.equal((await gateway.api('/api/status', { email: MEMBER })).status, 401);
   assert.equal((await gateway.api('/api/status')).status, 200);
+}));
+
+test('dashboard access follows login methods changed after install, but not a changed application', async () => fixture(async gateway => {
+  const target = installDashboardTarget(gateway);
+  const initial = await gateway.view();
+  assert.equal((await gateway.api('/api/team-actions', { method: 'POST', body: {
+    schemaVersion: 1, expectedRevision: initial.revision,
+    members: initial.members.map(member => member.email === MEMBER ? { ...member, dashboardAccess: true } : member),
+  } })).status, 200);
+  const { allowed_idps: installed, ...application } = gateway.provider.state.apps.get(target.applicationId);
+  const live = (change) => gateway.provider.state.apps.set(target.applicationId, { ...application, ...change });
+  // Added, replaced, every provider in the account, and the same choice left unset.
+  for (const change of [{ allowed_idps: [...installed, 'added-idp'] }, { allowed_idps: ['added-idp'] }, { allowed_idps: [] }, {}]) {
+    live(change);
+    const view = await gateway.view();
+    assert.equal(view.members.find(member => member.email === MEMBER)?.dashboardAccess, true, JSON.stringify(change));
+    assert.equal((await gateway.api('/api/status', { email: MEMBER })).status, 200);
+    assert.equal((await gateway.api('/api/status', { email: NEW_PERSON })).status, 401, 'a login method admits nobody by itself');
+  }
+  for (const change of [{ aud: 'foreign-audience' }, { name: 'Foreign' }, { domain: 'foreign.example.com' }, { type: 'saas' }]) {
+    live({ allowed_idps: installed, ...change });
+    assert.equal((await gateway.api('/api/status', { email: MEMBER })).status, 401, JSON.stringify(change));
+    const refused = await gateway.api('/api/team');
+    assert.equal(refused.status, 503);
+    assert.equal((await refused.json()).reason, 'team_dashboard_policy_unavailable');
+  }
 }));
 
 for (const installFirst of [true, false]) {
