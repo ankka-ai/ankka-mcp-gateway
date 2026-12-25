@@ -311,6 +311,11 @@ test('public payload has no source maps, credential literals, browser/customer b
   for (const record of records) {
     const [, component, ...segments] = record.path.split('/');
     const body = await readFile(componentUrl(component, segments.join('/')), 'utf8');
+    // The release builder refuses these in text (payload_text_not_lf). A bundler
+    // can write one where the source has an escape, so check the built dashboard.
+    if (!record.contentType.startsWith('image/png')) {
+      assert.ok(!body.includes('\r') && !body.includes('\0'), `${record.path} has a carriage return or NUL`);
+    }
     assert.doesNotMatch(body, /sourceMappingURL\s*=/iu);
     assert.doesNotMatch(body, /-----BEGIN [A-Z ]*PRIVATE KEY-----/u);
     if (component !== 'admin') assert.doesNotMatch(body, /\b(?:Sentry|Datadog|Google Analytics|Segment|PostHog)\b/iu);
