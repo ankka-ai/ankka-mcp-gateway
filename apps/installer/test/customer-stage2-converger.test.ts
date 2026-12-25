@@ -1323,7 +1323,7 @@ describe('gateway teardown handoff from a real installation journal', () => {
     const serializedPlan = canonicalJson(input.plan);
     expect(await dashboardAccessTargetFromReceipt(serializedPlan, input.journal, env)).toMatchObject({
       applicationId: APPLICATION_ID, policyId: POLICY_ID, hostname: env.ANKKA_MANAGEMENT_HOSTNAME,
-      aud: application.aud, allowedIdps: [IDP_ID],
+      aud: application.aud,
     });
     for (const key of ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_ZONE_ID', 'ANKKA_INSTALL_ID', 'ANKKA_WORKER_NAME', 'ANKKA_MANAGEMENT_HOSTNAME', 'CF_ACCESS_AUD'] as const) {
       expect(await dashboardAccessTargetFromReceipt(serializedPlan, input.journal, { ...env, [key]: 'foreign' })).toBeNull();

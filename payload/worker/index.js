@@ -10794,10 +10794,15 @@ async function dashboardTarget(env) {
     const environment = parseManagementEnvironment(env);
     if (!target || !environment || target.hostname !== environment.managementHostname || target.aud !== env.CF_ACCESS_AUD ||
         !safeProviderId(target.applicationId) || !safeProviderId(target.policyId) || !teamName(target.policyName) ||
-        !teamName(target.applicationName) || !Array.isArray(target.allowedIdps)) return null;
+        !teamName(target.applicationName)) return null;
     return target;
   } catch { return null; }
 }
+/**
+ * The dashboard policy, read only from the application this installation owns.
+ * Its login methods are the account's to choose: a provider added or replaced
+ * after install changes how a person signs in, never which emails the policy admits.
+ */
 async function readDashboardPolicy(environment, target, token, signal) {
   const path = `/accounts/${environment.accountId}/access/apps/${encodeURIComponent(target.applicationId)}`;
   const [application, policy] = await Promise.all([
@@ -10808,7 +10813,6 @@ async function readDashboardPolicy(environment, target, token, signal) {
   if (application.status !== 'ok' || !isRecord(app) || app.id !== target.applicationId || app.aud !== target.aud ||
       app.name !== target.applicationName || app.domain !== target.hostname || app.type !== 'self_hosted' ||
       (Object.hasOwn(app, 'account_id') && app.account_id !== environment.accountId) ||
-      !Array.isArray(app.allowed_idps) || canonicalJson([...app.allowed_idps].sort(compareText)) !== canonicalJson([...target.allowedIdps].sort(compareText)) ||
       policy.status !== 'ok' || !isRecord(policy.result) ||
       (Object.hasOwn(policy.result, 'account_id') && policy.result.account_id !== environment.accountId)) return null;
   try {

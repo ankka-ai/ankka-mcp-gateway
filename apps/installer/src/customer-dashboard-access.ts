@@ -37,6 +37,5 @@ export async function dashboardAccessTargetFromReceipt(serializedPlan: string, r
   return {
     applicationId: app.applicationId, policyId: rule.policyId, policyName: policyResource.name,
     applicationName: appResource.name, hostname: env.ANKKA_MANAGEMENT_HOSTNAME, aud: app.aud,
-    allowedIdps: journal.identityProviderIds,
   };
 }

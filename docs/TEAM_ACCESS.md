@@ -76,6 +76,23 @@ The manual procedures below remain useful for provider-side inspection and
 session revocation. Historical canary observations are not proof that the new
 account-token flow has been qualified live.
 
+## Dashboard sign-in methods
+
+The installer lets the dashboard use the login providers your Cloudflare
+account has at that moment. A provider you add later, such as single sign-on
+through Okta, Microsoft Entra or Google Workspace, is not offered there until
+you select it:
+
+1. In Cloudflare, open the Access application named
+   `<gateway name> management [<installation id>]`.
+2. Under its login methods, select the new provider. Keep the current one
+   selected until you have signed in with the new one.
+
+The gateway does not change this list, and Team keeps working when you add,
+replace or remove providers. A login method admits nobody by itself: the email
+the provider reports must still be on the dashboard policy. Select only
+providers you trust to report a person's real email address.
+
 ## Revocation qualification
 
 Removing an email from a source policy does not by itself prove that an
