@@ -257,7 +257,7 @@ describe('offline reviewed canary artifact generator', () => {
               nativeBinaryFile: { path: `node_modules/@esbuild/${process.platform}-${process.arch}/bin/esbuild` },
             },
             wrangler: {
-              name: 'wrangler', version: '4.172.1',
+              name: 'wrangler', version: '4.173.1',
               packageFile: { path: 'node_modules/wrangler/package.json' },
               cliFile: { path: 'node_modules/wrangler/bin/wrangler.js' },
               runtimeFile: { path: 'node_modules/wrangler/wrangler-dist/cli.js' },
