@@ -57,3 +57,4 @@ when there is one.
 - [GitHub release verification fails right after creation](integration-issues/github-release-verified-before-github-finishes-it.md)
 - [A new service-token connector's Access application is refused on the zone path](integration-issues/service-token-source-access-app-refused-on-zone-path.md)
 - [An expired shared sign-in reads Not verified while Cloudflare still says connected](integration-issues/expired-shared-sign-in-reads-not-verified.md)
+- [A bundler update makes the release build refuse the dashboard](test-failures/bundler-update-writes-nul-into-dashboard.md)
