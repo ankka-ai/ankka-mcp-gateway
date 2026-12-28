@@ -47,8 +47,12 @@ snapshot is separate from editable tool metadata, so changing Company cannot
 accumulate prefixes or erase overrides. Resetting tool metadata still retains
 Company context; clearing Company restores upstream description inheritance
 where no explicit override exists. Snapshots are captured when Company is first
-added and refreshed when an allowlist or tool-metadata edit is saved. Ordinary
-no-op saves do not refresh upstream text.
+added and refreshed when an allowlist or tool-metadata edit is saved, or when a
+[reviewed catalogue](SOURCE_CAPABILITIES.md#review-catalogue-changes) is
+approved, even if the selection stays the same. A no-op save without a review
+does not refresh upstream text. A tool the upstream no longer offers keeps its
+approval and its last saved text. A description set on the MCP server in
+Cloudflare still takes precedence over the upstream text.
 
 `PUT /api/sources` accepts optional `source.company` on a draft.
 `PUT /api/sources/:sourceId/label` accepts optional `company` alongside `label`

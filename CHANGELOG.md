@@ -4,6 +4,15 @@ Notable public product and repository changes are recorded here.
 
 ## Unreleased
 
+- Publish changed tool descriptions when you approve them on a connector with a
+  Company. Your gateway serves its own copy of those descriptions. Approving a
+  change without choosing different tools marked it as reviewed but kept the
+  old copy, so your team kept getting the old text. Approving now renews the
+  copy. Custom descriptions, allowed tools and assignments stay as they are.
+  After updating, open **Edit tools** on each connector with a Company and save
+  once to renew texts you approved earlier. See
+  [Company context](docs/TOOL_METADATA.md#company-context).
+
 - Let the dashboard use login providers added after install. If you selected a
   new provider, such as your team's single sign-on, on the dashboard's Access
   application, **Team** stopped loading and administrators added through Team

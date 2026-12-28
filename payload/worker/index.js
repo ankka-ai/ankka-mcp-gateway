@@ -3323,11 +3323,14 @@ function captureCompanyDescriptions(source, server, installed = false) {
       (server.updated_tools != null && (!Array.isArray(server.updated_tools) || server.updated_tools.some((entry) => !isRecord(entry))))) return null;
   const tools = toolsByName(server.tools);
   if (tools.size !== server.tools.length) return null;
+  // Cloudflare's server-wide overrides, which this gateway never writes. They
+  // hold no Portal text, so a renewed copy cannot repeat its Company line.
   const overrides = server.updated_tools && toolsByName(server.updated_tools);
-  // An installed source keeps approval for removed tools, but there is no
-  // current upstream description to capture for those names.
+  const saved = source.companyDescriptions && toolsByName(source.companyDescriptions);
+  // An installed source keeps approval for removed tools. The upstream no longer
+  // describes those names, so they keep the text saved for them, if any.
   return safeCompanyDescriptions(source.enabledTools.map((name) => ({
-    name, description: overrides?.get(name)?.description ?? tools.get(name)?.description ?? '',
+    name, description: overrides?.get(name)?.description ?? (tools.get(name) ?? saved?.get(name))?.description ?? '',
   })), source.enabledTools);
 }
 
@@ -5539,6 +5542,14 @@ async function updateInstalledSourceTools(storage, env, sourceId, input, actorEm
   const read = await readInstalledSourceCatalogue(env, control, serverId, source);
   if (read instanceof Response) return read;
   const offered = offeredInstalledCatalogue(source, read.catalogue);
+  // The Portal serves a saved copy of a Company source's descriptions, so an
+  // approval that changes nothing else must still renew that copy. A native
+  // source's text comes from this gateway: Cloudflare's copy may be older.
+  const approvalOnly = !toolsChanged && !changingConnection;
+  const latestDescriptions = source.company ? captureCompanyDescriptions({ ...source, enabledTools },
+    read.server ?? { status: 'ready', tools: read.definitions }, approvalOnly) : null;
+  const servesLatest = (descriptions) => !source.company ||
+    (latestDescriptions !== null && sameTools(descriptions ?? [], latestDescriptions));
   const reviewWrites = {};
   if (input.catalogueDigest) {
     const key = catalogueKey(sourceId);
@@ -5548,21 +5559,26 @@ async function updateInstalledSourceTools(storage, env, sourceId, input, actorEm
         input.catalogueDigest !== await catalogueDigest(sourceId, sources.revision, current, saved.reviewed)) {
       return sourceToolsRefusal(409, 'source_catalogue_changed');
     }
-    reviewWrites[key] = { latest: current, reviewed: current, error: null };
+    // A resumed edit saves the text it captured. If the upstream has changed
+    // since, leave that change to review instead of marking it as served.
+    if (!edit?.companyDescriptions || servesLatest(edit.companyDescriptions)) {
+      reviewWrites[key] = { latest: current, reviewed: current, error: null };
+    }
     // Review without a selection change also works when every tool disappeared.
     // Keep the approved names and avoid issuing any Portal write.
-    if (!edit && !toolsChanged && !changingConnection) {
+    if (!edit && approvalOnly && servesLatest(source.companyDescriptions)) {
       await storage.put(reviewWrites);
       return fixedJson(200, sources);
     }
   }
   if (offered.state !== 'ready') return sourceToolsRefusal(409, SOURCE_CATALOGUE_REFUSALS[offered.state]);
   const offeredNames = new Set(offered.tools.map((tool) => tool.name));
-  if (enabledTools.some((name) => !offeredNames.has(name))) {
+  // An approval keeps the saved names and aliases, including those of removed tools.
+  if (!approvalOnly && enabledTools.some((name) => !offeredNames.has(name))) {
     return sourceToolsRefusal(409, 'source_tools_mismatch');
   }
   // Check every synced original name, including disabled tools, before submitting aliases.
-  if (toolMetadata.some((entry) => entry.alias)) {
+  if (!approvalOnly && toolMetadata.some((entry) => entry.alias)) {
     const byName = toolsByName(toolMetadata);
     const effectiveNames = new Set();
     for (const name of offeredNames) {
@@ -5575,16 +5591,11 @@ async function updateInstalledSourceTools(storage, env, sourceId, input, actorEm
   }
   let companyDescriptions = edit?.companyDescriptions;
   if (source.company && !companyDescriptions) {
-    let server = read.server;
-    if (!server) {
-      // Gateway Management lists its own tools without reading Cloudflare.
-      const raw = await providerCall(`/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/servers/${encodeURIComponent(serverId)}`, managementCredential(env));
-      if (raw.status !== 'ok') return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
-      server = raw.result;
+    if (read.server) {
+      const desired = (await buildDesiredResources(teardownSettings(control, source, aliasesReceipt ? 'company-context' : source.id), control.installationId))[0];
+      if (!mcpMatches(read.server, desired)) return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
     }
-    const desired = (await buildDesiredResources(teardownSettings(control, source, aliasesReceipt ? 'company-context' : source.id), control.installationId))[0];
-    if (!mcpMatches(server, desired)) return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
-    companyDescriptions = captureCompanyDescriptions({ ...source, enabledTools }, server);
+    companyDescriptions = latestDescriptions;
     if (!companyDescriptions) return sourceToolsRefusal(409, 'source_context_too_large');
   }
   const nextSource = withCompany({ ...source, enabledTools, toolMetadata, allTools }, source.company, companyDescriptions);
@@ -5622,16 +5633,18 @@ async function updateInstalledSourceTools(storage, env, sourceId, input, actorEm
   const portalPath = `/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/portals/${encodeURIComponent(control.portal.id)}`;
   const signal = AbortSignal.timeout(30_000);
   const portal = await providerCall(portalPath, token, { signal });
-  const matchesAfter = portal.status === 'ok' && portalExact(portal.result, control, after, serverId);
+  // A selection must be applied in full. An approval may cover removed tools.
+  const requiredServerId = approvalOnly ? null : serverId;
+  const matchesAfter = portal.status === 'ok' && portalExact(portal.result, control, after, requiredServerId);
   if (!matchesAfter && (portal.status !== 'ok' || !portalExact(portal.result, control, before))) {
     if (edit) return sourceToolsRefusal(409, 'source_tools_recovery_required');
     if (portal.status !== 'ok') return sourceToolsRefusal(502, 'source_catalogue_unavailable');
     return sourceToolsRefusal(409, 'source_portal_drift');
   }
   if (nativeSourceId(source.id)) {
-    if (changingConnection) {
-      // Changing who signs in does not change the catalogue. A missing operator
-      // grant must not prevent switching: ordinary Reconnect repairs it next.
+    if (!toolsChanged) {
+      // Neither an approval nor changing who signs in changes the mapped names.
+      // A missing operator grant must not prevent switching: ordinary Reconnect repairs it next.
       const server = await providerCall(`/accounts/${encodeURIComponent(control.accountId)}/access/ai-controls/mcp/servers/${encodeURIComponent(serverId)}`, token, { signal });
       const desired = (await buildDesiredResources(teardownSettings(control, source, source.id), control.installationId))[0];
       if (server.status !== 'ok' || !mcpMatches(server.result, desired)) return sourceToolsRefusal(409, 'source_tool_edit_unavailable');
@@ -5663,11 +5676,11 @@ async function updateInstalledSourceTools(storage, env, sourceId, input, actorEm
     const written = await providerCall(portalPath, token, { method: 'PUT', signal, body: canonicalJson({
       name: control.portal.name, hostname: control.portal.hostname, description: control.portal.marker,
       code_mode: 'default_on', secure_web_gateway: false,
-      servers: availablePortalMappings(portal.result, after, serverId).map((mapping) => ({ ...mapping, id: mapping.server_id })),
+      servers: availablePortalMappings(portal.result, after, requiredServerId).map((mapping) => ({ ...mapping, id: mapping.server_id })),
     }) });
     if (written.status !== 'ok') return sourceToolsRefusal(409, 'source_tools_recovery_required');
     const verified = await providerCall(portalPath, token, { signal });
-    if (verified.status !== 'ok' || !portalExact(verified.result, control, after, serverId)) {
+    if (verified.status !== 'ok' || !portalExact(verified.result, control, after, requiredServerId)) {
       return sourceToolsRefusal(409, 'source_tools_recovery_required');
     }
   } else if ((modeChanged || changingConnection || introducingBaseline || metadataChanged || toolMetadata.length > 0) && !await armSourceCompatibility(storage, env)) {

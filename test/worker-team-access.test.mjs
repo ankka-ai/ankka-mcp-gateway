@@ -7427,7 +7427,151 @@ test('Company on the original receipt-owned source preserves teardown and tool s
   assert.equal(saved.status, 200, await saved.clone().text());
   const tools = await putInstalledTools(gateway, source.id, (await saved.json()).revision, [source.enabledTools[0]]);
   assert.equal(tools.status, 200, await tools.clone().text());
+  const serverId = gateway.managementStorage.snapshot(CONTROL_KEY).sourceOwnership.find((entry) => entry.sourceId === source.id).resources[0].provider.id;
+  for (const tool of gateway.provider.state.servers.get(serverId).tools) tool.description = 'Renewed upstream text.';
+  const approved = await approveCatalogue(gateway, source.id, await (await gateway.api(installedToolsPath(source.id))).json());
+  assert.equal(approved.status, 200, await approved.clone().text());
+  assert.deepEqual(portalMapping(gateway, serverId).updated_tools, [
+    { name: source.enabledTools[0], enabled: true, description: 'Company: "Company A".\n\nRenewed upstream text.' }]);
   assert.equal((await gateway.currentTeardown(5)).prepared.status, 200);
+}));
+
+function approveCatalogue(gateway, sourceId, { revision, enabledTools, review }) {
+  return gateway.api(installedToolsPath(sourceId), { method: 'PUT', body: {
+    schemaVersion: 1, revision, enabledTools, catalogueDigest: review.digest,
+  } });
+}
+
+const portalWrites = (gateway) => gateway.provider.requests.filter((record) =>
+  record.method === 'PUT' && record.pathname.includes('/mcp/portals/')).length;
+
+test('approving changed upstream descriptions renews a Company source without changing its tools or assignments', () => fixture(async (gateway) => {
+  const { source, serverId } = await installAdditionalSource(gateway, { company: 'Company B' });
+  const server = gateway.provider.state.servers.get(serverId);
+  const read = async () => (await gateway.api(installedToolsPath(source.id))).json();
+  const approve = async () => {
+    const response = await approveCatalogue(gateway, source.id, await read());
+    assert.equal(response.status, 200, await response.clone().text());
+    return response.json();
+  };
+  const enabledTools = ['company_customers', 'company_lookup', 'company_orders'];
+  server.tools = enabledTools.map((name) => ({ name, description: `First ${name}.` }));
+  const { revision } = gateway.managementStorage.snapshot(SOURCES_KEY);
+  const selected = await putInstalledTools(gateway, source.id, revision, enabledTools, { body: { schemaVersion: 1, revision, enabledTools,
+    toolMetadata: [{ name: 'company_lookup', alias: 'find_company', description: 'Operator text.' }] } });
+  assert.equal(selected.status, 200, await selected.clone().text());
+  await approve();
+  const others = canonicalJson(gateway.provider.state.portal.servers.filter((entry) => entry.server_id !== serverId));
+  const kept = () => canonicalJson([CONTROL_KEY, TEAM_KEY].map((key) => gateway.managementStorage.snapshot(key)));
+  const authority = kept();
+  const expected = (version) => [
+    { name: 'company_customers', enabled: true, description: `Company: "Company B".\n\n${version} company_customers.` },
+    { name: 'company_lookup', enabled: true, alias: 'find_company', description: 'Company: "Company B".\n\nOperator text.' },
+    { name: 'company_orders', enabled: true, description: `Company: "Company B".\n\n${version} company_orders.` },
+  ];
+  assert.deepEqual(portalMapping(gateway, serverId).updated_tools, expected('First'));
+  for (const version of ['Second', 'Third']) {
+    for (const tool of server.tools) tool.description = `${version} ${tool.name}.`;
+    const changed = await read();
+    assert.deepEqual(changed.review.changes.map(({ name, fields }) => [name, fields]), enabledTools.map((name) => [name, ['description']]));
+    const writes = portalWrites(gateway);
+    assert.equal((await approve()).revision, changed.revision + 1);
+    assert.equal(portalWrites(gateway), writes + 1);
+    assert.deepEqual(portalMapping(gateway, serverId).updated_tools, expected(version));
+    const saved = await read();
+    assert.deepEqual([saved.review.changes, saved.enabledTools, saved.pendingTools], [[], enabledTools, null]);
+  }
+  assert.equal(kept(), authority);
+  assert.equal(canonicalJson(gateway.provider.state.portal.servers.filter((entry) => entry.server_id !== serverId)), others);
+  // The saved text is already current, so another approval has nothing to write.
+  const before = gateway.provider.requests.length;
+  const current = await read();
+  assert.equal((await approve()).revision, current.revision);
+  assertNoMutation(gateway.provider, before);
+  // An earlier release could mark a change as reviewed and keep serving the old text.
+  const stale = structuredClone(gateway.managementStorage.snapshot(SOURCES_KEY));
+  stale.sources.find((entry) => entry.id === source.id).companyDescriptions[0].description = 'Second company_customers.';
+  await gateway.managementStorage.put(SOURCES_KEY, stale);
+  portalMapping(gateway, serverId).updated_tools = expected('Third').with(0, expected('Second')[0]);
+  assert.deepEqual((await read()).review.changes, []);
+  await approve();
+  assert.deepEqual(portalMapping(gateway, serverId).updated_tools, expected('Third'));
+}));
+
+test('approving changed descriptions of a Company source keeps the approval and text of a tool the upstream removed', () => fixture(async (gateway) => {
+  const { source, serverId } = await installAdditionalSource(gateway, { company: 'Company B' });
+  const server = gateway.provider.state.servers.get(serverId);
+  const read = async () => (await gateway.api(installedToolsPath(source.id))).json();
+  const enabledTools = ['company_lookup', 'company_orders'];
+  server.tools = enabledTools.map((name) => ({ name, description: `First ${name}.` }));
+  const { revision } = gateway.managementStorage.snapshot(SOURCES_KEY);
+  assert.equal((await putInstalledTools(gateway, source.id, revision, enabledTools)).status, 200);
+  serveSyncedPortalCatalogue(gateway);
+  server.tools = [{ name: 'company_lookup', description: 'Second company_lookup.' }];
+  // Cloudflare drops the override of a tool its catalogue no longer has.
+  portalMapping(gateway, serverId).updated_tools.pop();
+  const approved = await approveCatalogue(gateway, source.id, await read());
+  assert.equal(approved.status, 200, await approved.clone().text());
+  assert.deepEqual(portalMapping(gateway, serverId).updated_tools, [
+    { name: 'company_lookup', enabled: true, description: 'Company: "Company B".\n\nSecond company_lookup.' }]);
+  const saved = gateway.managementStorage.snapshot(SOURCES_KEY).sources.find((entry) => entry.id === source.id);
+  assert.deepEqual(saved.enabledTools, enabledTools);
+  assert.deepEqual(saved.companyDescriptions, [
+    { name: 'company_lookup', description: 'Second company_lookup.' }, { name: 'company_orders', description: 'First company_orders.' }]);
+  // With every tool gone there is no text to renew: the review alone is saved.
+  server.tools = [];
+  portalMapping(gateway, serverId).updated_tools = [];
+  const before = gateway.provider.requests.length;
+  assert.equal((await approveCatalogue(gateway, source.id, await read())).status, 200);
+  assertNoMutation(gateway.provider, before);
+  assert.deepEqual(gateway.managementStorage.snapshot(SOURCES_KEY).sources.find((entry) => entry.id === source.id), saved);
+}));
+
+test('an interrupted description renewal resumes its saved text and leaves a newer upstream text to review', () => fixture(async (gateway) => {
+  const { source, serverId } = await installAdditionalSource(gateway, { company: 'Company B' });
+  const server = gateway.provider.state.servers.get(serverId);
+  const read = async () => (await gateway.api(installedToolsPath(source.id))).json();
+  const approve = async () => approveCatalogue(gateway, source.id, await read());
+  const description = () => portalMapping(gateway, serverId).updated_tools[0].description;
+  assert.equal((await approve()).status, 200);
+  server.tools[0].description = 'Second text.';
+  gateway.provider.hook(({ record, state }) => {
+    if (record.method !== 'PUT' || !record.pathname.includes('/mcp/portals/')) return undefined;
+    state.portal = { ...state.portal, ...record.body };
+    throw new Error('lost portal response');
+  });
+  await refused(await approve(), 409, 'source_tools_recovery_required');
+  gateway.provider.hook(undefined);
+  server.tools[0].description = 'Third text.';
+  const pending = await read();
+  assert.deepEqual(pending.pendingTools, ['company_lookup']);
+  const writes = portalWrites(gateway);
+  const resumed = await approveCatalogue(gateway, source.id, pending);
+  assert.equal(resumed.status, 200, await resumed.clone().text());
+  assert.equal(portalWrites(gateway), writes, 'the accepted write is not repeated');
+  assert.equal(gateway.managementStorage.snapshot(SOURCE_TOOL_EDIT_KEY), null);
+  assert.equal(description(), 'Company: "Company B".\n\nSecond text.');
+  assert.deepEqual((await read()).review.changes.map(({ name, fields }) => [name, fields]), [['company_lookup', ['description']]]);
+  assert.equal((await approve()).status, 200);
+  assert.equal(description(), 'Company: "Company B".\n\nThird text.');
+  assert.deepEqual((await read()).review.changes, []);
+}));
+
+for (const shared of [true, false]) test(`approving Gateway Management takes descriptions from the installed release, not Cloudflare's older copy (shared: ${shared})`, () => fixture(async (gateway) => {
+  const enabledTools = ['get_gateway_status', 'get_gateway_team'];
+  const { server } = await installManagementSource(gateway, enabledTools, null, shared);
+  const source = gateway.managementStorage.snapshot(SOURCES_KEY).sources.find((entry) => entry.id === MANAGEMENT_ID);
+  for (const tool of server.tools) tool.description = 'Text of an earlier release.';
+  assert.equal((await putCompany(gateway, source, 'Company B')).status, 200);
+  // With individual sign-in, Cloudflare never holds a connection it can sync.
+  if (!shared) server.authentication_status = 'required';
+  const catalogue = await (await gateway.api(installedToolsPath(MANAGEMENT_ID))).json();
+  const approved = await approveCatalogue(gateway, MANAGEMENT_ID, catalogue);
+  assert.equal(approved.status, 200, await approved.clone().text());
+  const released = new Map((await managementRpc(gateway, 'tools/list', {})).body.result.tools.map((tool) => [tool.name, tool.description]));
+  assert.deepEqual(portalMapping(gateway, server.id).updated_tools, enabledTools.map((name) => ({
+    name, enabled: true, description: `Company: "Company B".\n\n${released.get(name)}`,
+  })));
 }));
 
 const connectionPath = (sourceId) => `/api/sources/${sourceId}/connection`;
