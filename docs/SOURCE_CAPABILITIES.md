@@ -41,6 +41,10 @@ changes assignments. A failed or incomplete check keeps the last successful
 list available for reference. Check again before saving if the list is stale
 or changed while you were reviewing it.
 
+If the connector has a [Company](TOOL_METADATA.md#company-context), saving a
+reviewed list also publishes its changed descriptions, because your gateway
+serves its own copy of them. Reconnect your LLM client to load the new text.
+
 Your gateway stores two bounded snapshots in your Cloudflare account.
 Large catalogues show shorter previews. The gateway compares hashes of the
 original fields even when only a preview fits. Changing a connector from

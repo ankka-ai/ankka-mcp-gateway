@@ -62,9 +62,11 @@ Migrate the source to the shared operator connection, then redo the edit:
 
 ## Prevention
 
-Two follow-ups make this a non-event: pass the connection reason through
-instead of reporting every capture failure as `source_context_too_large`, and
-capture Company descriptions for gateway-hosted sources from the gateway's own
-tool definitions, so adding management tools never depends on Cloudflare's
-synced copy. Until then, migrate older installations to the shared connection
-before enabling newly released management tools.
+Saving tools or approving a reviewed catalogue now captures Company
+descriptions for gateway-hosted sources from the gateway's own tool
+definitions, so those texts no longer depend on Cloudflare's synced copy.
+Two follow-ups remain: pass the connection reason through instead of reporting
+every capture failure as `source_context_too_large`, and use the same
+definitions when Company is first set. New tool names still need Cloudflare's
+sync, so migrate older installations to the shared connection before enabling
+newly released management tools.
